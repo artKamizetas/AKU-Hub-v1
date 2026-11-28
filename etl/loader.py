@@ -223,6 +223,22 @@ def fingerprint_config(config: dict) -> str:
     return hashlib.sha256(bruto.encode("utf-8")).hexdigest()[:12]
 
 
+def versao_dados(dados: dict) -> str:
+    """
+    Versão da leitura do Supabase (o instante `carregado_em`), para a cache key
+    das funções pesadas das páginas — o irmão de `fingerprint_config`.
+
+    Elas recebem `_dados` com underscore (DataFrames não entram no hash). Sem
+    esta versão na chave, o resultado ficava preso à PRIMEIRA leitura do
+    processo: o loader relia o Supabase de hora em hora (e o rodapé dizia
+    "dados lidos às 14:05"), mas o Daily seguia mostrando as vendas da manhã
+    até o servidor reiniciar — a queixa de "só atualiza no dia seguinte"
+    (nov/2026). Toda releitura (TTL ou botão Recarregar) troca a versão.
+    """
+    quando = dados.get("carregado_em")
+    return "" if quando is None else str(quando)
+
+
 @st.cache_resource
 def _conn_supabase():
     """

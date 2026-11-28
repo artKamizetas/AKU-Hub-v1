@@ -19,12 +19,35 @@ import pandas as pd
 import streamlit as st
 
 from etl.loader import carregar_dados, carregar_config, invalidar_cache_dados
+from etl.reposicao import FASE_ALTA, fase_atual
 
 
 # Expectativa mostrada ao usuário. Medido em 02/set/2026: ~11 s de rede + ~1 s
 # de transformação. Arredondado para cima de propósito — prometer menos do que
 # entrega é o que mantém a mensagem confiável.
 SEGUNDOS_ESPERADOS = 15
+
+# Idade máxima do dado na tela, por fase (`demanda.janela_alta`, a mesma do
+# Simulador). Na alta entram ~25 pedidos/hora (pico de 281/dia em jan/2025):
+# 1 h de atraso deixava o Daily dezenas de vendas atrás. Na baixa (3-7/dia) a
+# hora basta e poupa a carga fria de ~12 s. 60 = o TTL do `_ler_supabase`.
+MINUTOS_RELEITURA_ALTA = 15
+MINUTOS_RELEITURA_BAIXA = 60
+
+
+def intervalo_releitura(config: dict, agora) -> pd.Timedelta:
+    """De quanto em quanto tempo o dado é relido do Supabase, pela fase do ano."""
+    alta = fase_atual(config, agora) == FASE_ALTA
+    return pd.Timedelta(
+        minutes=MINUTOS_RELEITURA_ALTA if alta else MINUTOS_RELEITURA_BAIXA)
+
+
+def dados_vencidos(carregado_em, agora, intervalo: pd.Timedelta) -> bool:
+    """True se a leitura passou da idade máxima. Sem instante = não vence
+    (não há como medir; o TTL do loader segue valendo)."""
+    if carregado_em is None or pd.isna(carregado_em):
+        return False
+    return (pd.Timestamp(agora) - pd.Timestamp(carregado_em)) >= intervalo
 
 
 def carregar_com_feedback():
@@ -52,17 +75,40 @@ def carregar_com_feedback():
     """
     config = carregar_config()
 
-    with st.spinner(
-        f"Lendo dados do Bling (Supabase) — primeira carga da hora, "
-        f"~{SEGUNDOS_ESPERADOS}s. As próximas são instantâneas.",
-        show_time=True,
-    ):
-        dados = carregar_dados()
+    def _ler():
+        with st.spinner(
+            f"Lendo dados do Bling (Supabase) — releitura periódica, "
+            f"~{SEGUNDOS_ESPERADOS}s. As próximas são instantâneas.",
+            show_time=True,
+        ):
+            return carregar_dados()
+
+    dados = _ler()
+
+    # O TTL do cache é fixo (1 h, decorator); a idade máxima varia com a fase.
+    # Na alta o dado vence antes do TTL: derruba o cache (global — a primeira
+    # sessão relê por todas) e lê de novo. Recém-lido nunca vence, então não há
+    # laço; duas sessões no mesmo instante custam, no pior caso, uma leitura a mais.
+    agora = pd.Timestamp.now()
+    if dados_vencidos(dados.get("carregado_em"), agora,
+                      intervalo_releitura(config, agora)):
+        invalidar_cache_dados()
+        dados = _ler()
 
     return dados, config
 
 
-def rodape_frescor(dados: dict) -> None:
+def botao_atualizar(key: str, rotulo: str = "Recarregar", **kwargs) -> None:
+    """Força a releitura do Supabase agora (para todo mundo) e redesenha a página.
+
+    Limpa só o cache de dados (`invalidar_cache_dados`), nunca o global — o
+    config e a allowlist de acesso não têm por que voltar ao banco."""
+    if st.button(rotulo, icon=":material/refresh:", key=key, **kwargs):
+        invalidar_cache_dados()
+        st.rerun()
+
+
+def rodape_frescor(dados: dict, config: dict | None = None) -> None:
     """
     Rodapé discreto com a idade dos dados + botão de recarga.
 
@@ -74,14 +120,13 @@ def rodape_frescor(dados: dict) -> None:
     if quando is None:
         return
 
+    intervalo = (intervalo_releitura(config, quando) if config is not None
+                 else pd.Timedelta(minutes=MINUTOS_RELEITURA_BAIXA))
     col_txt, col_btn = st.columns([5, 1])
     with col_txt:
         st.caption(
-            f"Dados lidos às {quando:%H:%M} · releitura automática às "
-            f"{(quando + pd.Timedelta(hours=1)):%H:%M}"
+            f"Dados lidos às {quando:%H:%M} · releitura automática a partir das "
+            f"{(quando + intervalo):%H:%M}"
         )
     with col_btn:
-        if st.button("Recarregar", icon=":material/refresh:", width="content",
-                     key="recarregar_dados"):
-            invalidar_cache_dados()
-            st.rerun()
+        botao_atualizar("recarregar_dados", width="content")

@@ -122,7 +122,10 @@ docs/sql/                   # DDL versionada do schema `app` (aplicar com `pytho
   "Forçar recarga" usam o global, que é a intenção deles
 - **Função de página cacheada que recebe `_config`** deve receber TAMBÉM
   `fingerprint_config(config)` como argumento sem underscore — é o que entra na cache
-  key. Sem ele o resultado fica preso ao config antigo (o clear global mascarava isso)
+  key. Sem ele o resultado fica preso ao config antigo (o clear global mascarava isso).
+  Idem para `_dados`: passe `versao_dados(dados)` (o `carregado_em` da leitura) e
+  ponha `max_entries`. Sem ela o resultado ficava preso à 1ª leitura do processo —
+  o Daily só mostrava as vendas do dia depois de o servidor reiniciar (nov/2026)
 - **IDs entre tabelas Supabase**: sempre usar `limpar_id()` ANTES de comparar/joinar — postgrest devolve colunas int com NULL como `float64`, e `astype(str)` direto gera `'123.0'` que quebra merges com IDs vindos como int64 puros
 - Configurações sempre de `carregar_config()` (yaml defaults + Supabase), nunca hardcoded nas páginas
 - **Autenticação:** `auth.py` — login Google via `st.login()`/`st.user` (OIDC nativo, secrets
@@ -504,6 +507,13 @@ motores de cálculo somam 0,02–5 s). Hoje são **~11 s**. Spec:
   hora e quanto leva. `rodape_frescor(dados)` mostra a idade do dado e recarrega
   via `invalidar_cache_dados()` — que limpa os DOIS caches encadeados
   (`carregar_dados` → `_ler_supabase`); limpar só o de fora não recarregaria nada.
+  `rodape_frescor(dados, config)` e `botao_atualizar(key)` (o Daily o tem no título).
+- **Idade máxima do dado depende da fase** (`ui_carga.intervalo_releitura`):
+  15 min na alta (`demanda.janela_alta`, ~25 pedidos/h no pico), 60 min na baixa.
+  O TTL do `_ler_supabase` segue 1 h (decorator é fixo); na alta
+  `carregar_com_feedback` vê `carregado_em` vencido e chama `invalidar_cache_dados()`
+  antes do TTL. A pipeline Bling→Supabase já entrega de hora em hora — o gargalo
+  de frescor é o nosso cache, não ela.
 
 ## Autenticação (auth.py + auth_store.py + app.usuario)
 

@@ -264,8 +264,14 @@ fora do Streamlit (scripts CLI), onde replay não existe.
 Rodapé discreto em cada página (`rodape_frescor`):
 
 ```
-Dados lidos às 14:22 · releitura automática às 15:22        [↻ Recarregar]
+Dados lidos às 14:22 · releitura automática a partir das 15:22   [↻ Recarregar]
 ```
+
+**Nov/2026:** o intervalo depende da fase — 15 min na alta (`demanda.janela_alta`),
+60 min na baixa (`ui_carga.intervalo_releitura`); o Daily também tem
+"Atualizar agora" no título. E toda função de página cacheada leva
+`loader.versao_dados(dados)` na chave — sem isso a releitura chegava ao rodapé mas
+não aos números (ver `docs/decisoes.md`, 2026-11).
 
 Torna o cache **visível** em vez de mágico — sem isso o usuário não tem como
 saber se o número na tela é de agora ou de 50 minutos atrás, o que é uma questão

@@ -22,7 +22,7 @@ from etl.demanda import listar_rodadas_selecionaveis
 from pedidos import builder as pedidos_builder
 from pedidos.repositorio import obter_repositorio, RodadaJaCongelada
 
-from etl.loader import carregar_config, fingerprint_config
+from etl.loader import carregar_config, fingerprint_config, versao_dados
 from ui_carga import carregar_com_feedback, rodape_frescor
 from ui_tabelas import (
     FILA, MEMORIA, EDITOR, exibir, padrao_tabela, num, brl,
@@ -41,12 +41,13 @@ if not dados["validacao"]["ok"]:
 # PROCESSAMENTO FÁBRICA (cacheado)
 # =================================================================
 
-@st.cache_data(show_spinner=False)
-def _processar(_dados, _config, fp_config, mes_disparo=None, ano_disparo=None,
+@st.cache_data(show_spinner=False, max_entries=12)
+def _processar(_dados, _config, fp_config, v_dados, mes_disparo=None, ano_disparo=None,
                ativo_crescimento=None):
     # `fp_config` SEM underscore: é o que ENTRA na cache key (os `_` ficam
     # fora). Sem ele, o resultado ficaria preso ao config antigo depois de um
-    # "Salvar plano" ou de uma edição em Configurações.
+    # "Salvar plano" ou de uma edição em Configurações. `v_dados` idem para a
+    # releitura do Supabase (estoque/vendas novos).
     return processar_fabrica(
         _dados, _config, mes_disparo=mes_disparo, ano_disparo=ano_disparo,
         ativo_crescimento=ativo_crescimento,
@@ -647,11 +648,11 @@ with st.container(border=True):
         )
         sel = rodadas_opts[idx]
         with st.spinner("Calculando sugestão da rodada…", show_time=True):
-            df = _processar(dados, config, fingerprint_config(config),
+            df = _processar(dados, config, fingerprint_config(config), versao_dados(dados),
                             sel["mes_disparo"], sel["ano_disparo"], ativo_cresc)
     else:
         with st.spinner("Calculando sugestão da rodada…", show_time=True):
-            df = _processar(dados, config, fingerprint_config(config),
+            df = _processar(dados, config, fingerprint_config(config), versao_dados(dados),
                             None, None, ativo_cresc)
 
     df["Tamanho"] = df["SKU"].map(_tam_map).fillna("")
@@ -897,4 +898,4 @@ with st.container(border=True):
                 st.page_link("pages/4_Pedidos.py", label="Abrir Pedidos de Compra", icon=":material/receipt_long:")
 
 st.divider()
-rodape_frescor(dados)
+rodape_frescor(dados, config)
