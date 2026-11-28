@@ -63,4 +63,4 @@ exibir(est_dep, PLACAR, {
 st.divider()
 st.caption(f"Fonte: {config['fonte']['nome']}")
 
-rodape_frescor(dados)
+rodape_frescor(dados, config)

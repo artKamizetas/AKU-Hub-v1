@@ -20,8 +20,11 @@ from datetime import timedelta, date
 
 from etl.daily import processar_daily
 from etl import metas
-from etl.loader import fingerprint_config
-from ui_carga import carregar_com_feedback, rodape_frescor
+from etl.loader import fingerprint_config, versao_dados
+from ui_carga import (
+    MINUTOS_RELEITURA_ALTA, MINUTOS_RELEITURA_BAIXA,
+    botao_atualizar, carregar_com_feedback, rodape_frescor,
+)
 from ui_tabelas import (
     PLACAR, exibir, brl as _brl, num as _num,
     col_texto, col_colegio, col_numero, col_pecas, col_moeda, col_progresso,
@@ -72,7 +75,17 @@ if not dados["validacao"]["ok"]:
     st.error("Dados inválidos. Verifique a página principal.")
     st.stop()
 
-st.title(":material/trending_up: Daily — Acompanhamento Comercial")
+# Título + frescor + atualização forçada na MESMA linha: no Daily o dado do dia
+# é a informação principal, e na alta (~25 pedidos/h) quem está na loja quer
+# ver a venda de agora sem rolar até o rodapé. O botão relê para todo mundo.
+with st.container(horizontal=True, vertical_alignment="center"):
+    st.title(":material/trending_up: Daily — Acompanhamento Comercial")
+    if dados.get("carregado_em") is not None:
+        st.caption(f"Dados das {dados['carregado_em']:%H:%M}", width="content")
+    botao_atualizar("daily_atualizar", "Atualizar agora", width="content",
+                    help=f"Relê as vendas do Bling agora (~15 s). Sem clicar, a releitura "
+                         f"é automática: a cada {MINUTOS_RELEITURA_ALTA} min na alta e "
+                         f"{MINUTOS_RELEITURA_BAIXA} min na baixa.")
 
 # =================================================================
 # FILTROS
@@ -142,17 +155,19 @@ ano_c, mes_c = int(competencia[:4]), int(competencia[5:7])
 rotulo_comp = f"{MESES_NOME[mes_c]}/{ano_c}"
 
 
-@st.cache_data(show_spinner=False)
-def _processar_daily(_dados, _config, competencia, fp_config):
+@st.cache_data(show_spinner=False, max_entries=6)
+def _processar_daily(_dados, _config, competencia, fp_config, v_dados):
     """Cacheado por competência: sem isso, trocar o mês — ou QUALQUER rerun de
     widget da página — recalculava 5 s do zero, em silêncio. `fp_config` sem
-    underscore é o que carrega a versão do config para dentro da cache key."""
+    underscore é o que carrega a versão do config para dentro da cache key;
+    `v_dados`, a versão da leitura do Supabase (sem ela as vendas do dia
+    ficavam congeladas na primeira carga do processo)."""
     return processar_daily(_dados, _config, competencia=competencia)
 
 
 with st.spinner(f"Recalculando metas de {rotulo_comp}…", show_time=True):
     df_detalhado, df_metas_loja, df_metas_vendedor = _processar_daily(
-        dados, config, competencia, fingerprint_config(config))
+        dados, config, competencia, fingerprint_config(config), versao_dados(dados))
 
 situacoes_venda = config["daily"]["situacoes_venda"]
 
@@ -717,4 +732,4 @@ with st.expander("Rankings no período (vendedor e colégio)", expanded=False,
         _ranking(df_vendas_periodo, "Colegio", "Colégio")
 
 st.divider()
-rodape_frescor(dados)
+rodape_frescor(dados, config)

@@ -13,7 +13,7 @@ exigir_login()
 import pandas as pd
 
 from etl import logistica, relatorio_separacao, reposicao
-from etl.loader import fingerprint_config
+from etl.loader import fingerprint_config, versao_dados
 from ui_carga import carregar_com_feedback, rodape_frescor
 from ui_tabelas import (
     FILA, MEMORIA, exibir, num,
@@ -29,18 +29,20 @@ if not dados["validacao"]["ok"]:
     st.stop()
 
 
-@st.cache_data(show_spinner=False)
-def _processar(_dados, _config, fp_config, dia):
+@st.cache_data(show_spinner=False, max_entries=2)
+def _processar(_dados, _config, fp_config, dia, v_dados):
     # `fp_config` e `dia` SEM underscore de propósito: são o que ENTRA na cache
     # key (os `_` ficam fora). O config faz o resultado não ficar preso ao que
     # valia antes de um "Salvar"; o dia, porque o alvo olha o calendário para
-    # frente — a fila de ontem não serve hoje.
+    # frente — a fila de ontem não serve hoje; `v_dados`, porque o estoque
+    # relido no meio do dia tem de chegar à fila (sem ela, só no dia seguinte).
     return logistica.processar_logistica(_dados, _config, data_hoje=dia)
 
 
 hoje = pd.Timestamp.now().normalize()
 # Sem spinner: leva ~0,5 s e o flash gera mais ruído do que confiança.
-df = _processar(dados, config, fingerprint_config(config), hoje.strftime("%Y-%m-%d"))
+df = _processar(dados, config, fingerprint_config(config), hoje.strftime("%Y-%m-%d"),
+                versao_dados(dados))
 
 params = reposicao.parametros(config)
 nomes_lojas = [l["nome"] for l in config["depositos"]["lojas"]]
@@ -60,7 +62,7 @@ if len(df) == 0:
     st.info(
         "Nenhum produto a acompanhar: confira o sortimento das lojas em "
         "Configurações → Reposição de Loja.", icon=":material/info:")
-    rodape_frescor(dados)
+    rodape_frescor(dados, config)
     st.stop()
 
 sem_cadastro = sorted(
@@ -293,4 +295,4 @@ with st.expander("Memória de cálculo — como o alvo foi formado", icon=":mate
     })
 
 st.divider()
-rodape_frescor(dados)
+rodape_frescor(dados, config)

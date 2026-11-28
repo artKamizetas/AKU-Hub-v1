@@ -9,6 +9,22 @@ Records). Adicione no topo as mais recentes.
 
 ---
 
+## 2026-11 · Daily com as vendas do dia: cache versionado pelo dado e releitura de 15 min na alta
+Queixa: as vendas só apareciam no Daily no dia seguinte. A pipeline não era a causa
+(o espelho recebe os pedidos de hora em hora). O `_processar_daily` era cacheado
+só por competência + `fingerprint_config`, com `_dados` fora do hash e sem TTL: o
+loader relia o Supabase, o rodapé dizia "dados lidos às 14:05", e as metas seguiam
+na primeira leitura do processo até o servidor reiniciar. O mesmo defeito estava no
+`_processar` da 3_Fabrica, e na 2_Logistica só renovava por dia. **Correção:**
+`loader.versao_dados(dados)` (o `carregado_em`) entra na cache key das três, com
+`max_entries` para as versões antigas não se acumularem. **Alta:** com até ~280
+pedidos/dia (jan/2025), 1 h de atraso pesa; a idade máxima passa a 15 min na
+`demanda.janela_alta` e 60 min na baixa (`ui_carga.intervalo_releitura`), e o Daily
+ganhou "Atualizar agora" no título. **Volume:** a base já tem seis altas (45 mil
+pedidos, 98 mil itens); uma alta inteira soma ~10% — leitura de ~11 s para ~12 s,
+sem mudança de algoritmo. **Alternativa descartada:** TTL de 15 min fixo no ano todo
+(4× mais cargas frias de ~12 s na baixa, para 3-7 vendas/dia).
+
 ## 2026-10 · Data prevista dos ERPs escolhida por rodada
 A `dataPrevista` do Bling e do Olist era sempre a `data_chegada` do snapshot
 (disparo + lead time). Agora o gestor a escolhe **por rodada** na 4_Pedidos
