@@ -241,16 +241,24 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
         nome_v = map_vend.get(vid, f"Vend {vid}")
         info = atrib.get(vid)
 
+        # Projeção e ritmo pela janela que o vendedor TRABALHA no mês: quem
+        # entrou no dia 16 seria sempre "atrasado" medido contra o mês inteiro.
+        dia_v, dias_v = dia_atual, dias_no_mes
         if info and info.get("ativo", True) and info.get("loja"):
             loja_v = info["loja"]
             m = metas.metas_do_vendedor(config, vid, loja_v, competencia)
             fat_m, pa_m, origem, peso_v = m["faturamento"], m["pa"], m["origem"], m["peso"]
+            cota_v, nivel_v, definida_v = m["cota"], m["nivel"], m["definida"]
+            dias_v = m["fim"] - m["inicio"] + 1
+            dia_v = min(max(dia_atual - m["inicio"] + 1, 0), dias_v)
         else:
             loja_v, fat_m, pa_m, origem, peso_v = "Sem atribuição", None, None, "ausente", None
+            cota_v, nivel_v, definida_v = None, "", False
 
-        linha = {"VendedorID": vid, "Vendedor": nome_v, "Loja": loja_v, "Peso": peso_v}
+        linha = {"VendedorID": vid, "Vendedor": nome_v, "Loja": loja_v, "Peso": peso_v,
+                 "Nivel Vendedor": nivel_v, "Cota": cota_v, "Cota Definida": definida_v}
         linha.update(_linha_resumo(float(dado["Vendido"]), float(dado["Pecas"]), float(dado["Pedidos"]),
-                                    float(dado["Desconto"]), fat_m, pa_m, dia_atual, dias_no_mes, origem))
+                                    float(dado["Desconto"]), fat_m, pa_m, dia_v, dias_v, origem))
         linhas_vend.append(linha)
 
     df_metas_vendedor = pd.DataFrame(linhas_vend)

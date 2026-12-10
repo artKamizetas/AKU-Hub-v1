@@ -62,6 +62,8 @@ do PA (a razão não "acelera" como uma soma acumulada acelera).
 
 ### 2.4. Atribuição vendedor→loja com vigência mensal e rateio por peso
 
+> **Atualizado dez/2026:** o rateio por peso abaixo virou a fase "antes de definir". Níveis, cota congelada e entrada/saída no meio do mês em [`cotas-vendedor.md`](cotas-vendedor.md).
+
 ```
 meta_faturamento(vendedor) = meta_faturamento(loja) × peso(vendedor)
                               ────────────────────────────────────────

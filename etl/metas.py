@@ -6,8 +6,11 @@ por etl/daily.py (monta os DataFrames) e pages/5_Configuracoes.py (valida antes
 de salvar). Modelo e decisões em docs/requisitos/metas-escalonadas.md.
 
 Meta é definida SÓ por loja (config["daily"]["metas_mensais"]); a meta do
-vendedor é sempre DERIVADA por rateio da meta da loja (nunca digitada), via
-a atribuição vendedor→loja com vigência mensal (config["daily"]["vendedores_loja"]).
+vendedor é uma COTA (fração) da meta da loja: sugerida pelo peso do nível
+(config["daily"]["niveis_vendedor"]) × fator individual × dias trabalhados e,
+depois de "Definir cotas", congelada no mês — quem entra depois ganha a sua
+sem mexer na dos outros. Atribuição com vigência mensal em
+config["daily"]["vendedores_loja"].
 Colégio não tem meta cadastrada — é só recorte do realizado (feito em daily.py).
 
 Uso:
@@ -78,51 +81,237 @@ def metas_da_loja(config: dict, loja: str, competencia: str) -> dict:
 
 # ---------------------------------------------------------------------
 # Atribuição vendedor → loja (vigência mensal, herda do mês anterior)
+#
+# Entrada por vendedor em daily.vendedores_loja[competência][vendedor_id]:
+#   loja, ativo
+#   nivel   — chave de daily.niveis_vendedor (peso do nível); ausente = 1,0
+#   peso    — fator INDIVIDUAL sobre o nível (jornada: 1,0 cheia, 0,5 meio
+#             período). Dados antigos (sem nível) têm peso 1 → mesmo resultado.
+#   inicio / fim — dia de entrada/saída no mês (ausente = mês inteiro)
+#   cota    — fração da meta da loja CONGELADA ao definir o mês (só existe
+#             depois de "Definir cotas"); é ela que governa a meta.
+#   meta_definida / meta_loja_definida / definida_em / origem_cota — trilha de
+#             auditoria: o R$ do vendedor e da loja no momento em que a cota
+#             foi fixada. Não governam nada; servem para ver a meta da loja
+#             mudar no meio do caminho.
 # ---------------------------------------------------------------------
+
+NIVEIS_VENDEDOR_PADRAO = {"Nível 1": 1.0, "Nível 2": 1.25, "Nível 3": 1.5}
+
+# Campos que valem SÓ no mês em que foram gravados — não herdam.
+CAMPOS_DO_MES = ("cota", "meta_definida", "meta_loja_definida", "definida_em",
+                 "origem_cota", "inicio", "fim")
+
+ORIGEM_DEFINICAO = "definicao"   # rateio fixado por "Definir cotas"
+ORIGEM_ENTRADA = "entrada"       # entrou depois de definido (proporcional aos dias)
+ORIGEM_MANUAL = "manual"         # cota digitada pelo gestor
+
+
+def dias_do_mes(competencia: str) -> int:
+    import calendar
+    return calendar.monthrange(int(competencia[:4]), int(competencia[5:7]))[1]
+
+
+def niveis_vendedor(config: dict) -> dict:
+    """{nome do nível: peso}. Sem cadastro → NIVEIS_VENDEDOR_PADRAO."""
+    bloco = (config.get("daily", {}) or {}).get("niveis_vendedor")
+    if not bloco:
+        return dict(NIVEIS_VENDEDOR_PADRAO)
+    return {str(k): float(v) for k, v in bloco.items()}
+
+
+def peso_efetivo(info: dict, niveis: dict) -> float:
+    """Peso do nível × fator individual. Nível ausente ou fora do cadastro = 1,0."""
+    base = float(niveis.get(info.get("nivel"), 1.0)) if info.get("nivel") else 1.0
+    fator = info.get("peso")
+    fator = 1.0 if fator is None else float(fator)
+    return base * fator
+
+
+def janela_dias(info: dict, dias_mes: int) -> tuple:
+    """(primeiro, último) dia trabalhado no mês, com clamp em [1, dias_mes]."""
+    ini = int(info.get("inicio") or 1)
+    fim = int(info.get("fim") or dias_mes)
+    ini = min(max(ini, 1), dias_mes)
+    fim = min(max(fim, ini), dias_mes)
+    return ini, fim
+
+
+def fracao_mes(info: dict, dias_mes: int) -> float:
+    ini, fim = janela_dias(info, dias_mes)
+    return (fim - ini + 1) / dias_mes
+
 
 def atribuicao_vendedores(config: dict, competencia: str) -> dict:
     """
-    {vendedor_id: {"loja": str, "peso": float, "ativo": bool}} vigente na
-    competência — a competência com edição mais recente <= a pedida (a chave
-    'AAAA-MM' ordena como string igual a uma data). Sem edição em nenhum mês
-    anterior ou igual: {}.
+    {vendedor_id: {...}} vigente na competência — a competência com edição
+    mais recente <= a pedida (a chave 'AAAA-MM' ordena como string igual a
+    uma data). Sem edição em nenhum mês anterior ou igual: {}.
+
+    Herdado de outro mês: equipe, loja, nível e fator vêm junto; a COTA e
+    a janela de dias não (são do mês em que foram definidas — cota nunca
+    herda, como a meta da loja). Quem tinha `fim` (saiu) não é herdado.
     """
+    origem = competencia_da_atribuicao(config, competencia)
+    if origem is None:
+        return {}
+    bloco = ((config.get("daily", {}) or {}).get("vendedores_loja") or {}).get(origem) or {}
+    if origem == competencia:
+        return bloco
+    herdado = {}
+    for vid, info in bloco.items():
+        if (info or {}).get("fim"):
+            continue
+        herdado[vid] = {k: v for k, v in (info or {}).items() if k not in CAMPOS_DO_MES}
+    return herdado
+
+
+def competencia_da_atribuicao(config: dict, competencia: str):
+    """De qual competência vem a atribuição vigente (None = nenhuma)."""
     bloco = (config.get("daily", {}) or {}).get("vendedores_loja") or {}
     candidatas = sorted(k for k in bloco if k <= competencia)
-    if not candidatas:
-        return {}
-    return bloco[candidatas[-1]] or {}
+    return candidatas[-1] if candidatas else None
+
+
+def _equipe(atrib: dict, loja: str) -> dict:
+    return {vid: info for vid, info in atrib.items()
+            if info.get("loja") == loja and info.get("ativo", True)}
+
+
+def loja_definida(atrib: dict, loja: str) -> bool:
+    """A loja tem cotas congeladas no mês (algum ativo dela tem `cota`)."""
+    return any(info.get("cota") is not None for info in _equipe(atrib, loja).values())
+
+
+def _unidade_definida(equipe: dict, niveis: dict, dias_mes: int) -> float:
+    """Cota por unidade de peso×dias da equipe DEFINIDA — é com ela que se
+    sugere a cota de quem entra depois, sem mexer em ninguém."""
+    base = [i for i in equipe.values()
+            if i.get("cota") is not None and i.get("origem_cota", ORIGEM_DEFINICAO) == ORIGEM_DEFINICAO]
+    if not base:
+        base = [i for i in equipe.values() if i.get("cota") is not None]
+    soma_w = sum(peso_efetivo(i, niveis) * fracao_mes(i, dias_mes) for i in base)
+    soma_c = sum(float(i["cota"]) for i in base)
+    return (soma_c / soma_w) if soma_w > 0 else 0.0
+
+
+def cota_de_entrada(info: dict, equipe: dict, niveis: dict, dias_mes: int) -> float:
+    """Cota sugerida para quem entra numa loja já definida: o mesmo valor por
+    unidade de peso da equipe definida × peso do nível × dias restantes.
+    Soma por cima (a equipe não cede) — a soma das cotas passa de 100%."""
+    return peso_efetivo(info, niveis) * fracao_mes(info, dias_mes) * _unidade_definida(equipe, niveis, dias_mes)
+
+
+def cotas_rateio(equipe: dict, niveis: dict, dias_mes: int) -> dict:
+    """Rateio ao vivo: peso efetivo × fração do mês ÷ soma — fecha 100%."""
+    w = {vid: peso_efetivo(i, niveis) * fracao_mes(i, dias_mes) for vid, i in equipe.items()}
+    total = sum(w.values())
+    return {vid: (v / total if total > 0 else 0.0) for vid, v in w.items()}
+
+
+def cota_do_vendedor(atrib: dict, vendedor_id: str, loja: str, niveis: dict, dias_mes: int):
+    """(cota, definida). Loja definida: a cota gravada (ou a de entrada, se o
+    vendedor entrou sem ela). Não definida: rateio ao vivo. None = fora da equipe."""
+    equipe = _equipe(atrib, loja)
+    if vendedor_id not in equipe:
+        return None, loja_definida(atrib, loja)
+    if loja_definida(atrib, loja):
+        info = equipe[vendedor_id]
+        if info.get("cota") is not None:
+            return float(info["cota"]), True
+        return cota_de_entrada(info, equipe, niveis, dias_mes), True
+    return cotas_rateio(equipe, niveis, dias_mes)[vendedor_id], False
+
+
+def _escalar(metas_fat: dict, fator: float):
+    if not metas_fat:
+        return None
+    return {n: (v * fator if v is not None else None) for n, v in metas_fat.items()}
 
 
 def metas_do_vendedor(config: dict, vendedor_id: str, loja: str, competencia: str) -> dict:
     """
-    Meta do vendedor DERIVADA por rateio (nunca cadastrada): faturamento é
-    a fração da meta da loja proporcional ao peso do vendedor entre os ativos
-    da mesma loja; PA repete a meta da loja (razão não se rateia).
+    Meta do vendedor = cota × meta da loja (faturamento, nos 3 níveis); PA
+    repete a meta da loja (razão não se rateia).
+
+    A cota é a CONGELADA quando a loja foi definida no mês (a meta de quem já
+    estava não muda se alguém entra ou sai); antes disso é o rateio ao vivo
+    por peso do nível × fator × dias trabalhados. Como a cota é uma fração,
+    corrigir a meta da loja depois de definir propaga para os vendedores.
     """
     atrib = atribuicao_vendedores(config, competencia)
-    pesos_loja = {
-        vid: info for vid, info in atrib.items()
-        if info.get("loja") == loja and info.get("ativo", True)
-    }
-    total_peso = sum(float(info.get("peso", 1.0)) for info in pesos_loja.values())
-    peso_vendedor = float(pesos_loja.get(vendedor_id, {}).get("peso", 0.0)) if vendedor_id in pesos_loja else 0.0
+    niveis = niveis_vendedor(config)
+    dias_mes = dias_do_mes(competencia)
+    cota, definida = cota_do_vendedor(atrib, vendedor_id, loja, niveis, dias_mes)
+    info = atrib.get(vendedor_id) or {}
 
     metas_loja = metas_da_loja(config, loja, competencia)
-    fat_loja = metas_loja["faturamento"]
-
-    fat_vendedor = None
-    if fat_loja and total_peso > 0 and peso_vendedor > 0:
-        fator = peso_vendedor / total_peso
-        fat_vendedor = {n: (v * fator if v is not None else None) for n, v in fat_loja.items()}
+    fat_vendedor = _escalar(metas_loja["faturamento"], cota) if cota else None
+    ini, fim = janela_dias(info, dias_mes)
 
     return {
         "faturamento": fat_vendedor,
         "pa": metas_loja["pa"],
         "origem": metas_loja["origem"],
-        "peso": peso_vendedor,
+        "peso": peso_efetivo(info, niveis) if cota is not None else 0.0,
         "loja": loja,
+        "cota": cota,
+        "definida": definida,
+        "nivel": info.get("nivel") or "",
+        "inicio": ini,
+        "fim": fim,
     }
+
+
+def _congelar(info: dict, cota: float, metas_fat: dict, origem: str, agora: str) -> dict:
+    """Grava a cota (fração, governa) + o R$ do momento (auditoria)."""
+    novo = dict(info)
+    novo["cota"] = round(float(cota), 6)
+    novo["meta_definida"] = _escalar(metas_fat, cota)
+    novo["meta_loja_definida"] = dict(metas_fat) if metas_fat else None
+    novo["definida_em"] = agora
+    novo["origem_cota"] = origem
+    return novo
+
+
+class MetaDaLojaAusente(ValueError):
+    """Não há meta de faturamento da loja no mês — nada a ratear."""
+
+
+def definir_cotas(config: dict, competencia: str, loja: str, agora: str) -> dict:
+    """
+    Congela o rateio da loja no mês: cada ativo recebe cota = peso efetivo ×
+    fração do mês ÷ soma (fecha 100%). Sobrescreve cotas anteriores da loja
+    (é também o "Redefinir"). Opera sobre a atribuição VIGENTE (herdada vira
+    edição própria do mês). Devolve o novo `vendedores_loja`; não muta.
+    """
+    metas_fat = metas_da_loja(config, loja, competencia)["faturamento"]
+    if not metas_fat or not metas_fat.get("ouro"):
+        raise MetaDaLojaAusente(f"{loja} não tem meta de faturamento em {competencia}.")
+    niveis = niveis_vendedor(config)
+    dias_mes = dias_do_mes(competencia)
+    atrib = {vid: dict(i) for vid, i in atribuicao_vendedores(config, competencia).items()}
+    equipe = _equipe(atrib, loja)
+    if not equipe:
+        raise ValueError(f"{loja} não tem vendedor ativo atribuído em {competencia}.")
+    for vid, cota in cotas_rateio(equipe, niveis, dias_mes).items():
+        atrib[vid] = _congelar(atrib[vid], cota, metas_fat, ORIGEM_DEFINICAO, agora)
+    novo = dict((config.get("daily", {}) or {}).get("vendedores_loja") or {})
+    novo[competencia] = atrib
+    return novo
+
+
+def auditoria_cotas(config: dict, competencia: str, loja: str):
+    """Se a meta Ouro da loja mudou depois de alguma cota ser definida:
+    {"definida": R$ na definição, "atual": R$ hoje}; senão None."""
+    atrib = atribuicao_vendedores(config, competencia)
+    atual = (metas_da_loja(config, loja, competencia)["faturamento"] or {}).get("ouro")
+    for info in _equipe(atrib, loja).values():
+        ref = (info.get("meta_loja_definida") or {}).get("ouro")
+        if info.get("cota") is not None and ref is not None and atual is not None \
+                and abs(float(ref) - float(atual)) > 0.005:
+            return {"definida": float(ref), "atual": float(atual)}
+    return None
 
 
 # ---------------------------------------------------------------------
@@ -376,27 +565,74 @@ def aplicar_edicao_metas(metas_mensais: dict, ano: int, loja: str,
     return novo, n_meses
 
 
+def _vazio(v) -> bool:
+    return v is None or (isinstance(v, float) and v != v) or v == ""
+
+
 def aplicar_edicao_vendedores(vendedores_loja: dict, competencia: str,
-                              linhas: list, sem_atribuicao: str) -> dict:
+                              linhas: list, sem_atribuicao: str,
+                              config: dict = None, agora: str = "") -> dict:
     """
     Aplica a atribuição vendedor→loja de UMA competência sobre o dict.
 
-    `linhas`: dicts com `vendedor_id`, `loja`, `peso`, `ativo`. Linhas com
-    loja == `sem_atribuicao` são descartadas (o vendedor fica de fora do
-    rateio). Competência que ficou vazia é REMOVIDA — e, como a resolução
-    herda da competência anterior mais recente, apagar um mês faz a
-    atribuição voltar à do mês anterior, não sumir. Não muta a entrada.
+    `linhas`: dicts com `vendedor_id`, `loja`, `peso` (fator individual),
+    `ativo` e, opcionais, `nivel`, `inicio`, `fim`, `cota_pct` (0–100).
+    Linhas com loja == `sem_atribuicao` são descartadas. Competência que
+    ficou vazia é REMOVIDA (volta a herdar do mês anterior). Não muta.
+
+    Cotas (só com `config`): numa loja JÁ DEFINIDA no mês, quem já tinha cota
+    na mesma loja a mantém — a menos que `cota_pct` tenha sido mudado (vira
+    cota manual, com o R$ refeito pela meta atual). Quem chega à loja
+    definida recebe a cota de entrada (ou a digitada). Em loja não definida,
+    `cota_pct` é ignorado — cota só nasce de "Definir cotas".
     """
     novo = dict(vendedores_loja or {})
+    dias_mes = dias_do_mes(competencia)
+    anterior = (novo.get(competencia) or {}) if config is not None else {}
+    niveis = niveis_vendedor(config) if config is not None else {}
+
     entrada = {}
     for linha in linhas:
-        if linha.get("loja") == sem_atribuicao:
+        if linha.get("loja") == sem_atribuicao or _vazio(linha.get("loja")):
             continue
-        entrada[str(linha["vendedor_id"])] = {
+        info = {
             "loja": str(linha["loja"]),
-            "peso": float(linha["peso"]),
+            "peso": 1.0 if _vazio(linha.get("peso")) else float(linha["peso"]),
             "ativo": bool(linha["ativo"]),
         }
+        if not _vazio(linha.get("nivel")):
+            info["nivel"] = str(linha["nivel"])
+        if not _vazio(linha.get("inicio")) and int(linha["inicio"]) > 1:
+            info["inicio"] = int(linha["inicio"])
+        if not _vazio(linha.get("fim")) and int(linha["fim"]) < dias_mes:
+            info["fim"] = int(linha["fim"])
+        entrada[str(linha["vendedor_id"])] = info
+
+    if config is not None:
+        # Unidade de cada loja definida, medida ANTES desta edição: quem
+        # entra agora não pode mexer na régua de quem já estava.
+        lojas_def = {l for l in {i.get("loja") for i in anterior.values()}
+                     if loja_definida(anterior, l)}
+        for vid, info in entrada.items():
+            loja = info["loja"]
+            if loja not in lojas_def:
+                continue
+            linha = next(l for l in linhas if str(l["vendedor_id"]) == vid)
+            pct = linha.get("cota_pct")
+            prev = anterior.get(vid) or {}
+            metas_fat = metas_da_loja(config, loja, competencia)["faturamento"]
+            if prev.get("loja") == loja and prev.get("cota") is not None:
+                if not _vazio(pct) and abs(float(pct) / 100 - float(prev["cota"])) > 5e-5:
+                    entrada[vid] = _congelar(info, float(pct) / 100, metas_fat, ORIGEM_MANUAL, agora)
+                else:
+                    entrada[vid] = {**info, **{k: prev[k] for k in CAMPOS_DO_MES
+                                               if k in prev and k not in ("inicio", "fim")}}
+            elif not _vazio(pct):
+                entrada[vid] = _congelar(info, float(pct) / 100, metas_fat, ORIGEM_MANUAL, agora)
+            else:
+                cota = cota_de_entrada(info, _equipe(anterior, loja), niveis, dias_mes)
+                entrada[vid] = _congelar(info, cota, metas_fat, ORIGEM_ENTRADA, agora)
+
     if entrada:
         novo[competencia] = entrada
     else:

@@ -9,6 +9,21 @@ Records). Adicione no topo as mais recentes.
 
 ---
 
+## 2026-12 · Meta do vendedor por nível e cota congelada no mês
+Dois problemas. (1) A tela *Vendedores por loja* mostrava todos os vendedores
+ativos do Bling como atribuídos: quem não estava salvo recebia a loja do cadastro
+do Bling, peso 1 e "ativo" marcado, e o resumo do rateio era calculado sobre essa
+tabela (nov/2026 dizia "Natal ÷ 7" quando o Daily dividia por 4). Um "Salvar" de
+conferência gravaria as sugestões. (2) O rateio era recalculado a cada leitura:
+entrar alguém no dia 20 baixava a meta de todos, retroativamente. **Decisão do
+Diogo:** a diferença de meta entre vendedores vem do **nível** (Nível 1/2/3, pesos
+sugeridos 1,0 / 1,25 / 1,5, ajustáveis); o sistema sugere a cota e o gestor
+**define** o mês, que congela. Quem entra depois ganha cota proporcional aos dias,
+**por cima** (soma > 100%, aceito); quem sai mantém a cota e a equipe **não
+absorve**; a cota guarda **o percentual e o R$** — o percentual governa (corrigir a
+meta da loja propaga), o R$ fica para auditar a correção. A sugestão do Bling
+virou coluna à parte + botão "Preencher". Spec: `docs/requisitos/cotas-vendedor.md`.
+
 ## 2026-11 · Daily com as vendas do dia: cache versionado pelo dado e releitura de 15 min na alta
 Queixa: as vendas só apareciam no Daily no dia seguinte. A pipeline não era a causa
 (o espelho recebe os pedidos de hora em hora). O `_processar_daily` era cacheado
