@@ -528,7 +528,7 @@ else:
             "Falta Proximo": col_moeda("Falta p/ próximo"),
             "Vendido": col_moeda("Vendido"),
             "Meta Ouro": col_moeda(
-                "Meta 🥇 Ouro", ajuda="Rateada da meta da loja pelo peso do vendedor."),
+                "Meta 🥇 Ouro", ajuda="Cota do vendedor × meta da loja (cota pelo peso do nível)."),
             "PA": col_numero("PA", casas=2, largura="small"),
             "PA Meta Ouro": col_numero("PA 🥇", casas=2, largura="small"),
             "Pecas": col_pecas("Peças"),
@@ -536,8 +536,13 @@ else:
             "Ticket Medio": col_moeda("Ticket médio", casas=2),
         },
     )
+    _n_def = int(vend_sel["Cota Definida"].fillna(False).astype(bool).sum())
+    _regra = ("cotas **definidas** para o mês (quem entra depois ganha a sua sem mudar a dos outros)"
+              if _n_def == len(vend_sel) else
+              "cota = peso do nível × jornada × dias ÷ soma da equipe (ainda não definida — muda se a equipe mudar)"
+              if _n_def == 0 else "parte das lojas com cotas definidas, parte em rateio ao vivo")
     st.caption(
-        f"**{len(vend_sel)}** vendedor(es) · meta individual = meta da loja × peso ÷ soma dos pesos. "
+        f"**{len(vend_sel)}** vendedor(es) · meta individual = cota × meta da loja — {_regra}. "
         "PA não se rateia: a meta de PA do vendedor é a mesma da loja."
     )
 

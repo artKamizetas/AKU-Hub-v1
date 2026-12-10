@@ -45,8 +45,8 @@ import pandas as pd
 from etl.loader import carregar_dados, carregar_config
 from ui_carga import carregar_com_feedback
 from ui_tabelas import (
-    EDITOR, MEMORIA, exibir, padrao_tabela, brl, num,
-    col_texto, col_moeda, col_colegio, col_pecas,
+    EDITOR, MEMORIA, PLACAR, exibir, padrao_tabela, brl, num,
+    col_texto, col_moeda, col_colegio, col_pecas, col_numero,
 )
 from etl import config_edicao
 from etl.reposicao import parametros as parametros_reposicao
@@ -278,8 +278,8 @@ def _bloco_metas():
         "(a meta de verdade) e **Diamante** (a superação). Valem para "
         "**Faturamento** e **PA** (peças por atendimento). Célula em branco = mês "
         "sem meta: o Daily avisa em vez de inventar um número. A meta de cada "
-        "**vendedor** é rateada automaticamente a partir da meta da loja "
-        "(a atribuição fica na aba *Vendedores por loja*)."
+        "**vendedor** é uma cota da meta da loja, pelo peso do nível "
+        "(equipe e cotas na aba *Vendedores por loja*; pesos em *Níveis de vendedor*)."
     )
 
     config = carregar_config()
@@ -496,130 +496,376 @@ def _bloco_metas():
             st.success(f"Metas de **{loja_meta}** salvas — {n_meses} mês(es) configurado(s) em {ano_meta}.", icon=":material/check_circle:")
 
 
-def _bloco_vendedores():
-    """Atribuição vendedor → loja (vigência mensal; base do rateio da meta)."""
-    config = carregar_config()
-    _lojas_cfg = [l["nome"] for l in config["depositos"]["lojas"]]
-    _ano_atual = date.today().year
+SEM_ATRIB = "— sem atribuição —"
 
-    st.markdown(
-        "Define **quem responde por qual loja** — é o que rateia a meta da loja "
-        "entre os vendedores. O `peso` divide a meta proporcionalmente (1,0 = "
-        "cota cheia; 0,5 = meio período). A atribuição **vale a partir da "
-        "competência escolhida e herda para os meses seguintes** até você "
-        "editar outro mês — só mexa quando alguém entrar, sair ou trocar de loja."
-    )
 
-    col_v1, col_v2 = st.columns([1, 1])
-    with col_v1:
-        ano_vend = st.number_input("Vigência — ano", value=_ano_atual, min_value=2020, max_value=2100,
-                                   step=1, key="vend_ano")
-    with col_v2:
-        mes_vend = st.selectbox("Vigência — mês", list(MESES_NOME_CFG.keys()),
-                                format_func=lambda m: MESES_NOME_CFG[m],
-                                index=date.today().month - 1, key="vend_mes")
+def _linhas_vendedores(config, comp, sugerir_bling: bool) -> pd.DataFrame:
+    """Linhas do editor = o que VALE no mês, nunca uma sugestão disfarçada.
 
+    Quem não está na atribuição salva/herdada aparece como "sem atribuição";
+    a loja do cadastro do Bling vai numa coluna à parte e só vira atribuição
+    pelo botão "Preencher com a loja do Bling". Quem está salvo mas ficou
+    inativo no Bling aparece (antes sumia da tela e seguia contando no rateio).
+    """
     from etl import metas as _m
-    comp_vend = _m.chave_competencia(int(ano_vend), int(mes_vend))
-    _atrib_vigente = _m.atribuicao_vendedores(config, comp_vend)
-    _tem_edicao_propria = comp_vend in (config["daily"].get("vendedores_loja") or {})
-    if _atrib_vigente and not _tem_edicao_propria:
-        st.caption(f":material/info: {comp_vend} ainda não tem edição própria — exibindo a atribuição **herdada** do mês anterior. Salvar cria a vigência deste mês.")
+    from etl.loader import limpar_id
+    atrib = _m.atribuicao_vendedores(config, comp)
+    origem_comp = _m.competencia_da_atribuicao(config, comp)
+    proprio = origem_comp == comp
+    niveis = list(_m.niveis_vendedor(config))
 
     try:
-        _dados_vend = carregar_dados()["vendedores"].copy()
+        todos = carregar_dados()["vendedores"].copy()
     except Exception as _e:
-        _dados_vend = pd.DataFrame(columns=["ID", "nome", "situacao", "id_loja_bling"])
+        todos = pd.DataFrame(columns=["ID", "nome", "situacao", "id_loja_bling"])
         st.caption(f":orange[:material/warning:] Lista de vendedores indisponível ({_e}).")
-
-    from etl.loader import limpar_id
-    if "situacao" in _dados_vend.columns:
-        _dados_vend = _dados_vend[_dados_vend["situacao"].astype(str).str.strip().str.upper() == "A"]
+    todos["ID"] = todos["ID"].astype(str)
+    if "situacao" in todos.columns:
+        ativo_bling = todos["situacao"].astype(str).str.strip().str.upper() == "A"
+    else:
+        ativo_bling = pd.Series(True, index=todos.index)
+    ids_ativos = set(todos.loc[ativo_bling, "ID"])
+    nomes = todos.set_index("ID")["nome"].to_dict()
+    loja_bling = {}
     _mapa_loja_id = {str(l["loja_id"]).strip(): l["nome"] for l in config["depositos"]["lojas"]}
-    SEM_ATRIB = "— sem atribuição —"
+    if "id_loja_bling" in todos.columns:
+        for _, v in todos.iterrows():
+            loja_bling[v["ID"]] = _mapa_loja_id.get(limpar_id(v.get("id_loja_bling")), "")
 
-    linhas_vend = []
-    for _, v in _dados_vend.iterrows():
-        vid = str(v["ID"])
-        salvo = _atrib_vigente.get(vid) or {}
-        # Sem atribuição salva, propõe a loja que o próprio Bling registra
-        loja_bling = _mapa_loja_id.get(limpar_id(v.get("id_loja_bling")), "")
-        linhas_vend.append({
+    linhas = []
+    for vid in sorted(ids_ativos | set(atrib), key=lambda x: (x not in atrib, str(nomes.get(x, x)))):
+        info = atrib.get(vid)
+        sugestao = loja_bling.get(vid, "")
+        if info:
+            loja = info.get("loja") or SEM_ATRIB
+            origem = "Salva neste mês" if proprio else f"Herdada de {origem_comp}"
+        elif sugerir_bling and sugestao:
+            loja, origem = sugestao, "Sugestão do Bling (não salva)"
+        else:
+            loja, origem = SEM_ATRIB, "Não atribuído"
+        if vid not in ids_ativos:
+            origem += " · inativo no Bling"
+        info = info or {}
+        cota = info.get("cota") if proprio else None
+        linhas.append({
             "vendedor_id": vid,
-            "vendedor": str(v.get("nome", vid)),
-            "loja": salvo.get("loja") or loja_bling or SEM_ATRIB,
-            "peso": float(salvo.get("peso", 1.0)),
-            "ativo": bool(salvo.get("ativo", True)),
+            "vendedor": str(nomes.get(vid, vid)),
+            "loja": loja,
+            "nivel": info.get("nivel") or niveis[0],
+            "peso": float(info.get("peso", 1.0) or 1.0),
+            "ativo": bool(info.get("ativo", True)),
+            "inicio": info.get("inicio") if proprio else None,
+            "fim": info.get("fim") if proprio else None,
+            "cota_pct": (float(cota) * 100) if cota is not None else None,
+            "origem": origem,
+            "loja_bling": sugestao or "—",
         })
-    df_vend = pd.DataFrame(linhas_vend)
+    return pd.DataFrame(linhas)
 
+
+def _previa_cotas(config, comp, novo_vl):
+    """O que o Daily vai aplicar com a atribuição `novo_vl` — calculado pelas
+    MESMAS funções do motor (metas_do_vendedor), não por uma conta da página."""
+    import copy
+    from etl import metas as _m
+    cfg = copy.deepcopy(config)
+    cfg["daily"]["vendedores_loja"] = novo_vl
+    atrib = _m.atribuicao_vendedores(cfg, comp)
+    rotulo_origem = {_m.ORIGEM_DEFINICAO: "Definida", _m.ORIGEM_ENTRADA: "Entrada no mês",
+                     _m.ORIGEM_MANUAL: "Manual"}
+    linhas = []
+    for vid, info in atrib.items():
+        if not info.get("ativo", True) or not info.get("loja"):
+            continue
+        m = _m.metas_do_vendedor(cfg, vid, info["loja"], comp)
+        fat = m["faturamento"] or {}
+        if not m["definida"]:
+            situacao = "Rateio ao vivo"
+        elif info.get("cota") is None:
+            situacao = "Entrada no mês"
+        else:
+            situacao = rotulo_origem.get(info.get("origem_cota"), "Definida")
+        linhas.append({
+            "vendedor_id": vid, "loja": info["loja"], "nivel": m["nivel"],
+            "dias": f"{m['inicio']}–{m['fim']}",
+            "cota_pct": (m["cota"] or 0) * 100,
+            "prata": fat.get("prata"), "ouro": fat.get("ouro"), "diamante": fat.get("diamante"),
+            "situacao": situacao,
+        })
+    return cfg, pd.DataFrame(linhas)
+
+
+def _gravar_vendedores(config, novo_vl, mensagem):
+    config["daily"]["vendedores_loja"] = novo_vl
+    if not salvar_parametros(config):
+        st.stop()
+    # Só o cache de CONFIG — não o de dados (TTL 1 h).
+    carregar_config.clear()
+    st.session_state["vend_rev"] = st.session_state.get("vend_rev", 0) + 1
+    st.session_state["vend_msg"] = mensagem
+    st.rerun()
+
+
+def _bloco_vendedores():
+    """Atribuição vendedor → loja + cotas do mês (base da meta individual)."""
+    st.markdown(
+        "Define **quem responde por qual loja**, o **nível** e a **cota** de cada "
+        "vendedor. Enquanto o mês não é definido, a cota é o rateio ao vivo "
+        "(peso do nível × jornada × dias trabalhados). **Definir cotas** congela "
+        "o mês: quem entrar depois ganha a própria cota, proporcional aos dias, "
+        "sem mudar a de ninguém. A equipe herda para os meses seguintes; a cota não."
+    )
+    col_v1, col_v2 = st.columns([1, 1])
+    with col_v1:
+        ano_vend = st.number_input("Competência — ano", value=date.today().year, min_value=2020,
+                                   max_value=2100, step=1, key="vend_ano")
+    with col_v2:
+        mes_vend = st.selectbox("Competência — mês", list(MESES_NOME_CFG.keys()),
+                                format_func=lambda m: MESES_NOME_CFG[m],
+                                index=date.today().month - 1, key="vend_mes")
+    from etl import metas as _m
+    _editor_vendedores(_m.chave_competencia(int(ano_vend), int(mes_vend)))
+
+
+@st.fragment
+def _editor_vendedores(comp):
+    from etl import metas as _m
+    config = carregar_config()
+    _lojas_cfg = [l["nome"] for l in config["depositos"]["lojas"]]
+    niveis = _m.niveis_vendedor(config)
+    vl_salvo = config["daily"].get("vendedores_loja") or {}
+    origem_comp = _m.competencia_da_atribuicao(config, comp)
+
+    if (msg := st.session_state.pop("vend_msg", None)):
+        st.success(msg, icon=":material/check_circle:")
+    if origem_comp and origem_comp != comp:
+        st.caption(f":material/info: {comp} não tem edição própria — exibindo a equipe "
+                   f"**herdada de {origem_comp}** (sem cotas: cota não herda). Salvar cria a vigência deste mês.")
+    elif origem_comp is None:
+        st.caption(f":material/info: Nenhuma atribuição salva até {comp}.")
+
+    chave_sug = f"vend_sugerir_{comp}"
+    df_vend = _linhas_vendedores(config, comp, st.session_state.get(chave_sug, False))
     if len(df_vend) == 0:
         st.info("Nenhum vendedor ativo encontrado no Bling (`situacao = 'A'`).")
+        return
+
+    _sem = int((df_vend["loja"] == SEM_ATRIB).sum())
+    _com_sugestao = int(((df_vend["loja"] == SEM_ATRIB) & (df_vend["loja_bling"] != "—")).sum())
+    if _sem:
+        c1, c2 = st.columns([3, 1], vertical_alignment="center")
+        c1.caption(f":orange[:material/warning:] {_sem} vendedor(es) sem atribuição neste mês — "
+                   "ficam fora de qualquer meta.")
+        if _com_sugestao and c2.button(f"Preencher {_com_sugestao} com a loja do Bling",
+                                       icon=":material/auto_fix_high:", key=f"btn_sug_{comp}"):
+            st.session_state[chave_sug] = True
+            st.rerun(scope="fragment")
+
+    rev = st.session_state.get("vend_rev", 0)
+    df_edit = st.data_editor(
+        df_vend,
+        column_config={
+            "vendedor_id": st.column_config.TextColumn("ID", disabled=True, width="small"),
+            "vendedor": st.column_config.TextColumn("Vendedor", disabled=True),
+            "loja": st.column_config.SelectboxColumn("Loja", options=_lojas_cfg + [SEM_ATRIB], required=True),
+            "nivel": st.column_config.SelectboxColumn(
+                "Nível", options=list(niveis), required=True,
+                help="O peso de cada nível é cadastrado em Comercial → Níveis de vendedor."),
+            "peso": st.column_config.NumberColumn(
+                "Jornada", min_value=0.0, max_value=2.0, step=0.1, format="%.1f",
+                help="Fator individual sobre o peso do nível. 1,0 = cota cheia · 0,5 = meio período."),
+            "ativo": st.column_config.CheckboxColumn(
+                "Ativo", help="Desmarcado = fora da meta e do acompanhamento do mês."),
+            "inicio": st.column_config.NumberColumn(
+                "Entrada (dia)", min_value=1, max_value=31, step=1, format="%d",
+                help="Dia em que começou no mês. Vazio = desde o dia 1."),
+            "fim": st.column_config.NumberColumn(
+                "Saída (dia)", min_value=1, max_value=31, step=1, format="%d",
+                help="Último dia no mês. Vazio = até o fim. A cota de quem sai fica registrada; a equipe não absorve."),
+            "cota_pct": st.column_config.NumberColumn(
+                "Cota (%)", min_value=0.0, max_value=100.0, step=0.01, format="%.2f",
+                help="Fração da meta da loja. Só vale em loja com cotas DEFINIDAS — digitar aqui vira cota manual."),
+            "origem": st.column_config.TextColumn("Origem", disabled=True),
+            "loja_bling": st.column_config.TextColumn("Loja no Bling", disabled=True),
+        },
+        **padrao_tabela(EDITOR, len(df_vend)), key=f"editor_vendedores_{comp}_{rev}_{int(st.session_state.get(chave_sug, False))}",
+    )
+
+    agora = datetime.now().isoformat(timespec="minutes")
+    linhas = df_edit.to_dict("records")
+    novo_vl = _m.aplicar_edicao_vendedores(vl_salvo, comp, linhas, SEM_ATRIB, config=config, agora=agora)
+    cfg_prev, previa = _previa_cotas(config, comp, novo_vl)
+
+    # ---- Prévia em R$: o que o Daily vai mostrar com o que está na tela ----
+    st.markdown(f"**Prévia da meta individual em {comp}** — atualiza enquanto você edita (ainda não salvo).")
+    if len(previa) == 0:
+        st.caption("Nenhum vendedor ativo atribuído.")
     else:
-        _sem = int((df_vend["loja"] == SEM_ATRIB).sum())
-        if _sem:
-            st.caption(f":orange[:material/warning:] {_sem} vendedor(es) sem loja no cadastro do Bling — atribua manualmente ou a meta deles não é rateada.")
+        nomes = df_vend.set_index("vendedor_id")["vendedor"].to_dict()
+        previa["vendedor"] = previa["vendedor_id"].map(nomes)
+        previa = previa.sort_values(["loja", "cota_pct"], ascending=[True, False])
+        exibir(previa[["vendedor", "loja", "nivel", "dias", "cota_pct", "prata", "ouro", "diamante", "situacao"]],
+               PLACAR, {
+                   "vendedor": col_texto("Vendedor"), "loja": col_texto("Loja"),
+                   "nivel": col_texto("Nível"), "dias": col_texto("Dias no mês"),
+                   "cota_pct": col_numero("Cota (%)", casas=2),
+                   "prata": col_moeda("🥈 Prata"), "ouro": col_moeda("🥇 Ouro"),
+                   "diamante": col_moeda("💎 Diamante"), "situacao": col_texto("Cota"),
+               })
+        resumo = []
+        for loja in _lojas_cfg:
+            sel = previa[previa["loja"] == loja]
+            meta = (_m.metas_da_loja(cfg_prev, loja, comp)["faturamento"] or {}).get("ouro")
+            if len(sel) == 0:
+                if meta:
+                    resumo.append(f"**{loja}**: meta Ouro {_brl_cfg(meta)}, mas **nenhum vendedor ativo**")
+                continue
+            if not meta:
+                resumo.append(f"**{loja}**: sem meta cadastrada em {comp} — cadastre em *Metas da loja*")
+                continue
+            soma = float(sel["ouro"].fillna(0).sum())
+            resumo.append(f"**{loja}**: equipe soma {_brl_cfg(soma)} ({soma / meta * 100:.1f}%) "
+                          f"da meta Ouro {_brl_cfg(meta)}")
+        # Vários "R$" na mesma linha de markdown viram bloco LaTeX — escapa.
+        st.caption(" · ".join(resumo).replace("$", "\\$"))
+        st.caption("Acima de 100% = alguém entrou depois de definido: a cota dele soma por cima, "
+                   "a da equipe não muda.")
 
-        # Mesmo motivo do form das metas: sem ele, cada célula editada
-        # re-executava a página inteira.
-        with st.form("form_vendedores_loja", border=False):
-            df_vend_edit = st.data_editor(
-                df_vend,
-                column_config={
-                    "vendedor_id": st.column_config.TextColumn("ID", disabled=True, width="small"),
-                    "vendedor": st.column_config.TextColumn("Vendedor", disabled=True),
-                    "loja": st.column_config.SelectboxColumn("Loja", options=_lojas_cfg + [SEM_ATRIB], required=True),
-                    "peso": st.column_config.NumberColumn(
-                        "Peso", min_value=0.0, max_value=5.0, step=0.1, format="%.1f",
-                        help="Fração da meta da loja. 1,0 = cota cheia · 0,5 = meio período."),
-                    "ativo": st.column_config.CheckboxColumn(
-                        "Ativo", help="Desmarcado = não entra no rateio nem no acompanhamento do mês."),
-                },
-                **padrao_tabela(EDITOR, len(df_vend)), key=f"editor_vendedores_{comp_vend}",
-            )
+    for loja in _lojas_cfg:
+        aud = _m.auditoria_cotas(config, comp, loja)
+        if aud:
+            st.caption((f":orange[:material/history:] **{loja}**: a meta Ouro da loja mudou de "
+                        f"{_brl_cfg(aud['definida'])} (quando as cotas foram definidas) para "
+                        f"{_brl_cfg(aud['atual'])}. As cotas seguem o percentual; o R$ da definição "
+                        "fica registrado.").replace("$", "\\$"))
 
-            # Rateio da atribuição SALVA/herdada: dentro do form o editor não
-            # devolve a edição viva antes do submit, então isto descreve o que
-            # vale hoje e se atualiza ao salvar.
-            _metas_loja_prev = {l: _m.metas_da_loja(config, l, comp_vend)["faturamento"] for l in _lojas_cfg}
-            _resumo_rateio = []
-            for loja_n in _lojas_cfg:
-                sel = df_vend[(df_vend["loja"] == loja_n) & (df_vend["ativo"])]
-                peso_total = float(sel["peso"].sum())
-                meta_ouro = (_metas_loja_prev.get(loja_n) or {}).get("ouro")
-                if meta_ouro and peso_total > 0:
-                    _resumo_rateio.append(
-                        f"**{loja_n}**: meta Ouro {_brl_cfg(meta_ouro)} ÷ {len(sel)} vendedor(es) "
-                        f"(peso {peso_total:.1f}) → {_brl_cfg(meta_ouro / peso_total)} por peso 1,0"
-                    )
-                elif meta_ouro:
-                    _resumo_rateio.append(
-                        f"**{loja_n}**: meta Ouro {_brl_cfg(meta_ouro)}, mas **nenhum vendedor ativo atribuído**")
-            if _resumo_rateio:
-                st.caption("Rateio atual em " + comp_vend + " (atualiza ao salvar) — " + " · ".join(_resumo_rateio))
+    # ---- Ações ----
+    atrib_salvo_mes = vl_salvo.get(comp) or {}
+    with st.container(horizontal=True):
+        if st.button("Salvar atribuição", icon=":material/save:", type="primary", key=f"salvar_vend_{comp}"):
+            st.session_state.pop(chave_sug, None)
+            _gravar_vendedores(config, novo_vl,
+                               f"Atribuição de {len(novo_vl.get(comp) or {})} vendedor(es) salva em {comp}.")
+        for loja in _lojas_cfg:
+            if not any(i.get("loja") == loja and i.get("ativo", True)
+                       for i in (novo_vl.get(comp) or {}).values()):
+                continue
+            if not _m.loja_definida(atrib_salvo_mes, loja):
+                if st.button(f"Definir cotas — {loja}", icon=":material/lock:", key=f"def_{comp}_{loja}",
+                             help="Salva a tela e congela o rateio atual desta loja no mês."):
+                    _definir(config, cfg_prev, comp, loja, agora, chave_sug)
+            else:
+                with st.popover(f"Redefinir cotas — {loja}", icon=":material/lock_reset:"):
+                    st.markdown(f"Refaz o rateio de **todos** os vendedores de {loja} em {comp} "
+                                "pelo nível, jornada e dias atuais — inclusive de quem entrou depois. "
+                                "As metas individuais mudam.")
+                    if st.button("Redefinir", type="primary", key=f"redef_{comp}_{loja}"):
+                        _definir(config, cfg_prev, comp, loja, agora, chave_sug)
 
-            _salvar_vend = st.form_submit_button("Salvar atribuição", icon=":material/save:", type="primary")
 
-        if _salvar_vend:
-            novo_atrib = _m.aplicar_edicao_vendedores(
-                config["daily"].get("vendedores_loja"), comp_vend,
-                df_vend_edit.to_dict("records"), SEM_ATRIB)
-            n_atrib = len(novo_atrib.get(comp_vend) or {})
-            config["daily"]["vendedores_loja"] = novo_atrib
-            if not salvar_parametros(config):
-                st.stop()
-            # Só o cache de CONFIG — não o de dados (TTL 1 h). O clear()
-            # global levava junto a leitura do Supabase, e cada "Salvar"
-            # custava uma carga fria (~10 s) na tela seguinte.
-            carregar_config.clear()
-            st.success(f"Atribuição de {n_atrib} vendedor(es) salva, vigente a partir de {comp_vend}.", icon=":material/check_circle:")
+def _definir(config, cfg_prev, comp, loja, agora, chave_sug):
+    from etl import metas as _m
+    try:
+        novo_vl = _m.definir_cotas(cfg_prev, comp, loja, agora)
+    except ValueError as e:
+        st.error(str(e), icon=":material/error:")
+        return
+    st.session_state.pop(chave_sug, None)
+    _gravar_vendedores(config, novo_vl, f"Cotas de {loja} definidas para {comp}.")
+
+
+@st.fragment
+def _bloco_niveis():
+    """Cadastro nível → peso, com o efeito em R$ na equipe do mês corrente."""
+    from etl import metas as _m
+    config = carregar_config()
+    if (msg := st.session_state.pop("niveis_msg", None)):
+        st.success(msg, icon=":material/check_circle:")
+    st.markdown(
+        "O **peso do nível** define quanto da meta da loja cada vendedor carrega, "
+        "em relação aos colegas. Ex.: Nível 2 = 1,25 carrega 25% a mais que um Nível 1. "
+        "Mudar um peso afeta os meses **ainda não definidos**; cotas já definidas não mudam."
+    )
+    niveis = _m.niveis_vendedor(config)
+    df_n = pd.DataFrame([{"nivel": k, "peso": v} for k, v in niveis.items()])
+    df_n_edit = st.data_editor(
+        df_n, num_rows="dynamic", key=f"editor_niveis_{st.session_state.get('niveis_rev', 0)}",
+        column_config={
+            "nivel": st.column_config.TextColumn("Nível", required=True),
+            "peso": st.column_config.NumberColumn("Peso", min_value=0.1, max_value=5.0, step=0.05,
+                                                  format="%.2f", required=True),
+        },
+        **padrao_tabela(EDITOR, len(df_n) + 1),
+    )
+    novos = {}
+    erros = []
+    for r in df_n_edit.to_dict("records"):
+        nome = str(r.get("nivel") or "").strip()
+        if not nome:
+            continue
+        if nome in novos:
+            erros.append(f"Nível repetido: {nome}")
+        peso = r.get("peso")
+        if peso is None or peso != peso or float(peso) <= 0:
+            erros.append(f"{nome}: peso precisa ser maior que zero")
+            continue
+        novos[nome] = float(peso)
+
+    # ---- Prévia em R$ com a equipe do mês corrente ----
+    hoje = date.today()
+    comp = _m.chave_competencia(hoje.year, hoje.month)
+    atrib = _m.atribuicao_vendedores(config, comp)
+    dias = _m.dias_do_mes(comp)
+    linhas = []
+    for loja in [l["nome"] for l in config["depositos"]["lojas"]]:
+        meta = (_m.metas_da_loja(config, loja, comp)["faturamento"] or {}).get("ouro")
+        equipe = {v: i for v, i in atrib.items() if i.get("loja") == loja and i.get("ativo", True)}
+        if not meta or not equipe or not novos:
+            continue
+        soma_w = sum(_m.peso_efetivo(i, novos) * _m.fracao_mes(i, dias) for i in equipe.values())
+        if soma_w <= 0:
+            continue
+        for nome, peso in novos.items():
+            linhas.append({"loja": loja, "nivel": nome, "peso": peso,
+                           "n": sum(1 for i in equipe.values() if (i.get("nivel") or "") == nome),
+                           "ouro": meta * peso / soma_w})
+    if linhas:
+        st.markdown(f"**Quanto cada nível vale em {comp}** (vendedor de jornada 1,0 o mês inteiro, "
+                    "com a equipe atual e a meta Ouro da loja) — rateio ao vivo, antes de definir:")
+        exibir(pd.DataFrame(linhas), PLACAR, {
+            "loja": col_texto("Loja"), "nivel": col_texto("Nível"),
+            "peso": col_numero("Peso", casas=2), "n": col_pecas("Vendedores no nível"),
+            "ouro": col_moeda("🥇 Ouro por vendedor"),
+        })
+        sem_nivel = sum(1 for i in atrib.values() if not i.get("nivel"))
+        if sem_nivel:
+            st.caption(f":material/info: {sem_nivel} vendedor(es) em {comp} ainda sem nível gravado "
+                       "contam com peso 1,0 — escolha o nível em *Vendedores por loja*.")
+    usados = {i.get("nivel") for bloco in (config["daily"].get("vendedores_loja") or {}).values()
+              for i in (bloco or {}).values() if i.get("nivel")}
+    orfaos = sorted(usados - set(novos))
+    if orfaos:
+        st.caption(f":orange[:material/warning:] Nível em uso que sairia do cadastro: {', '.join(orfaos)} "
+                   "— esses vendedores passariam a contar com peso 1,0.")
+    for e in erros:
+        st.error(e, icon=":material/error:")
+    if st.button("Salvar níveis", icon=":material/save:", type="primary", disabled=bool(erros) or not novos):
+        config["daily"]["niveis_vendedor"] = novos
+        if not salvar_parametros(config):
+            st.stop()
+        carregar_config.clear()
+        st.session_state["niveis_rev"] = st.session_state.get("niveis_rev", 0) + 1
+        st.session_state["niveis_msg"] = f"{len(novos)} nível(is) salvos."
+        st.rerun()
 
 
 def _secao_comercial():
-    _visoes = ["Metas da loja", "Vendedores por loja"]
+    _visoes = ["Metas da loja", "Vendedores por loja", "Níveis de vendedor"]
     visao = _seletor(st.pills, "Comercial", _visoes, "cfg_comercial_visao")
     if visao == _visoes[1]:
         _bloco_vendedores()
+    elif visao == _visoes[2]:
+        _bloco_niveis()
     else:
         _bloco_metas()
 

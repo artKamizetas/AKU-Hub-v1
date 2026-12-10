@@ -36,7 +36,7 @@ etl/
   config_store.py           # Persistência dos parâmetros no Supabase (app.parametros + historico); deep_merge/extrair_parametros
   config_edicao.py          # Regras PURAS de escrita dos editores de Colégios (só vira override o que foi digitado)
   daily.py                  # Comercial: monta detalhado + metas por Loja e por Vendedor (aceita `competencia`)
-  metas.py                  # Motor PURO das metas escalonadas (níveis, rateio vendedor←loja, agregação)
+  metas.py                  # Motor PURO das metas escalonadas (níveis, cotas do vendedor, agregação)
   logistica.py              # Reposição de Loja: orquestra a fila por loja × SKU (alvo, separar, falta, excesso)
   reposicao.py              # Regras PURAS do Estoque-Alvo da loja (demanda por loja, gavetas, sortimento, rateio do CD)
   relatorio_separacao.py    # Puro: fila da Logística → lista de separação impressa (HTML A4)
@@ -154,14 +154,27 @@ Meta comercial em **três níveis** (Prata < Ouro < Diamante) por **loja × mês
   **Nunca duplique essa regra na página** — foi exatamente a
   duplicação ETL↔página que a refatoração eliminou.
 - **Meta é só por loja.** Colégio é recorte de leitura do realizado, nunca meta
-  cadastrada. **Vendedor não digita meta**: é rateada da loja —
-  `meta(v) = meta(loja) × peso(v) / Σ pesos dos ativos da loja`; a soma dos vendedores
-  fecha a meta da loja por construção. **PA não se rateia** (razão): a meta de PA do
+  cadastrada. **A meta do vendedor é uma COTA (fração) da meta da loja**:
+  `meta(v) = cota(v) × meta(loja)`. **PA não se rateia** (razão): a meta de PA do
   vendedor é a mesma da loja.
+- **Cotas (dez/2026, `docs/requisitos/cotas-vendedor.md`):** peso efetivo =
+  `daily.niveis_vendedor[nivel]` (Nível 1/2/3; sem nível = 1,0) × `peso` (fator
+  individual/jornada — dado antigo sem nível dá o mesmo resultado de antes) × fração
+  de dias (`inicio`/`fim`). **Antes de definir**, cota = rateio ao vivo (fecha 100%).
+  **"Definir cotas"** (`definir_cotas`, por loja × mês) congela: grava `cota`
+  (governa) + `meta_definida`/`meta_loja_definida`/`definida_em`/`origem_cota`
+  (auditoria — NÃO governam). Quem entra depois ganha `cota_de_entrada` (mesma
+  unidade da equipe definida × dias restantes) **por cima**: a soma passa de 100% e
+  ninguém muda. Quem sai (`fim`) mantém a cota; a equipe não absorve. Corrigir a meta
+  da loja propaga pelo percentual; `auditoria_cotas` mostra a diferença. **Cota e
+  janela de dias não herdam** (`CAMPOS_DO_MES`); quem tem `fim` não é herdado.
+  A tela da 5_Configuracoes calcula a prévia em R$ chamando `metas_do_vendedor`
+  sobre a edição — nunca reimplemente o rateio na página. No Daily, run rate e
+  ritmo do vendedor usam a janela de dias dele.
 - **PA não é aditivo**: agregar é `Σpeças / Σpedidos` (média ponderada), nunca a média
   dos PAs; e PA não tem run rate — o PA parcial do mês já é a projeção.
-- **Persistência em `app.parametros`** (`daily.metas_mensais` + `daily.vendedores_loja`),
-  ambos em `CHAVES_PARAMETROS["daily"]` **e** em `CAMINHOS_SUBSTITUICAO` — sem a
+- **Persistência em `app.parametros`** (`daily.metas_mensais` + `daily.vendedores_loja`
+  + `daily.niveis_vendedor`), todos em `CHAVES_PARAMETROS["daily"]` **e** em `CAMINHOS_SUBSTITUICAO` — sem a
   substituição, um mês/vendedor apagado na UI ressuscitaria do yaml no `deep_merge`.
   Chave de competência = `"AAAA-MM"`.
 - **Herança assimétrica, de propósito:** meta **nunca** herda entre meses (mês sem

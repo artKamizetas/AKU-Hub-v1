@@ -37,7 +37,7 @@ CHAVES_PARAMETROS = {
     "vm": None,           # LEGADO: só trafega o que já estava gravado até a Reposição ser salva
     "colegios": None,
     "colegios_alias": None,
-    "daily": ["metas", "metas_mensais", "vendedores_loja", "status_ids"],  # situacoes_venda é estrutural
+    "daily": ["metas", "metas_mensais", "vendedores_loja", "niveis_vendedor", "status_ids"],  # situacoes_venda é estrutural
     "fabrica": ["crescimento_pct", "cobertura_meses", "correcao_manual"],
     "demanda": ["janela_alta", "nivel_servico_alta", "nivel_servico_baixa",
                 "variacao_demanda", "aplicar_crescimento_fabrica",
@@ -52,7 +52,7 @@ CHAVES_PARAMETROS = {
 CAMINHOS_SUBSTITUICAO = {
     "colegios", "colegios_alias", "grupo_segmento", "excecoes_sku",
     "planejamento.cobertura_override",
-    "daily.metas_mensais", "daily.vendedores_loja",
+    "daily.metas_mensais", "daily.vendedores_loja", "daily.niveis_vendedor",
     "reposicao.lojas", "reposicao.capacidade_gaveta", "reposicao.sortimento",
 }
 

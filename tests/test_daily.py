@@ -9,6 +9,7 @@ vendedor e o caminho do mês fechado.
 """
 
 import pandas as pd
+import pytest
 
 from etl.daily import processar_daily
 
@@ -178,3 +179,18 @@ def test_competencia_default_usa_mes_corrente(dados_daily, config_daily):
     # As vendas da fixture são de mar/2026; só coincide se hoje for mar/2026
     esperado = 2000.0 if (hoje.year, hoje.month) == (2026, 3) else 0.0
     assert natal["Vendido"] == esperado
+
+
+def test_projecao_de_quem_entrou_no_meio_do_mes_usa_os_dias_trabalhados(dados_daily, config_daily):
+    """Mês fechado (março, 31 dias): V2 entrou no dia 17 → trabalhou 15 dias.
+    O run rate de mês fechado é o realizado; o que muda é a meta (metade dos
+    dias → peso menor no rateio ao vivo) e a cota exposta."""
+    config_daily["daily"]["vendedores_loja"][COMP]["V2"]["inicio"] = 17
+    _, _, vend = processar_daily(dados_daily, config_daily, competencia=COMP)
+    v1 = vend[vend["VendedorID"] == "V1"].iloc[0]
+    v2 = vend[vend["VendedorID"] == "V2"].iloc[0]
+    assert v1["Cota"] == pytest.approx(31 / 46)
+    assert v2["Cota"] == pytest.approx(15 / 46)
+    assert v1["Meta Ouro"] + v2["Meta Ouro"] == pytest.approx(2000.0)
+    assert v2["Run Rate"] == pytest.approx(v2["Vendido"])
+    assert bool(v2["Cota Definida"]) is False
