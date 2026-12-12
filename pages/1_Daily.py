@@ -22,20 +22,24 @@ import streamlit as st
 from auth import exigir_login
 exigir_login()
 import plotly.graph_objects as go
+from streamlit.errors import StreamlitPageNotFoundError
 from plotly.subplots import make_subplots
 import pandas as pd
 from datetime import timedelta, date
 
-from etl.daily import processar_daily
+from etl.daily import indicadores_pa, processar_daily
+from etl import logistica
 from etl import metas
 from etl.loader import fingerprint_config, versao_dados
+from auth import identidade_atual, paginas_do_role
 from ui_carga import (
     MINUTOS_RELEITURA_ALTA, MINUTOS_RELEITURA_BAIXA,
     botao_atualizar, carregar_com_feedback, rodape_frescor,
 )
 from ui_tabelas import (
     PLACAR, exibir, brl as _brl, num as _num,
-    col_texto, col_colegio, col_numero, col_pecas, col_moeda, col_progresso,
+    FILA, col_texto, col_colegio, col_numero, col_pecas, col_moeda, col_progresso,
+    col_pct, col_variacao, col_data, col_produto, col_tamanho,
 )
 
 
@@ -84,6 +88,13 @@ def _badge_nivel(nivel) -> str:
     if not nivel or (isinstance(nivel, float) and pd.isna(nivel)):
         return "— Sem nível"
     return f"{EMOJI_NIVEL.get(nivel, '')} {nivel}".strip()
+
+
+def _brl_md(v, casas: int = 0) -> str:
+    """R$ para texto MARKDOWN: com dois "R$" na mesma linha o Streamlit lê o
+    trecho entre os cifrões como fórmula (LaTeX) e embaralha a linha."""
+    # Espaço inquebrável: "R$" não fica no fim de uma linha e o número na outra.
+    return _brl(v, casas).replace("R$ ", "R\\$\u00a0")
 
 
 def _metas_da_linha(row, prefixo: str):
@@ -269,6 +280,84 @@ resumo_fat = metas.resumo_faturamento(agg_fat["vendido"], agg_fat["metas"], dias
 resumo_pa = metas.resumo_pa(agg_pa["pecas"], agg_pa["pedidos"], agg_pa["metas"])
 
 label_lojas = " + ".join(lojas_selecionadas) if len(lojas_selecionadas) <= 2 else f"{len(lojas_selecionadas)} lojas"
+
+# =================================================================
+# REUNIÃO DO DIA — a pauta dos 5 minutos de abertura (só no mês corrente)
+# Ontem contra a meta do dia, quem se destacou, quem está a um dia bom de
+# subir de nível e quanto cada um precisa hoje. Sempre a loja inteira (não
+# segue colégio nem período).
+# =================================================================
+_DIAS_SEMANA = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
+if eh_mes_corrente:
+    # "Ontem" = último dia de LOJA antes de hoje (na segunda, é o sábado).
+    ontem = next((d for d in (hoje - timedelta(days=k) for k in range(1, 15))
+                  if metas.peso_do_dia(d, calendarios_sel) > 0), hoje - timedelta(days=1))
+    _sit = df_loja_base["id_situacao"].isin(situacoes_venda)
+    _v_ontem = df_loja_base[_sit & (df_loja_base["Data"].dt.date == ontem)]
+    _fat_ontem = float(_v_ontem["Valor"].sum())
+    _ped_ontem = _v_ontem["ID_pedido"].nunique()
+    _meta_ontem = (agg_fat["metas"]["ouro"] * metas.peso_do_dia(ontem, calendarios_sel) / dias_tot
+                   if agg_fat["metas"] and dias_tot and (ontem.year, ontem.month) == (ano_c, mes_c)
+                   else None)
+
+    _vend_hoje = df_metas_vendedor[df_metas_vendedor["Loja"].isin(lojas_selecionadas)].copy()
+    # Venda de ontem do vendedor em qualquer loja ("venda é venda").
+    _v_ontem_rede = df_detalhado[df_detalhado["id_situacao"].isin(situacoes_venda)
+                                 & (df_detalhado["Data"].dt.date == ontem)]
+    _vend_hoje["Ontem"] = _vend_hoje["VendedorID"].map(
+        _v_ontem_rede.groupby("VendedorID")["Valor"].sum()).fillna(0.0)
+    _vend_hoje["Media Dia"] = _vend_hoje["Vendido"] / dias_dec if dias_dec else 0.0
+
+    with st.container(border=True):
+        st.markdown(f"**:material/groups: Reunião do dia — {_DIAS_SEMANA[hoje.weekday()]}, "
+                    f"{hoje:%d/%m}**")
+        r1, r2, r3 = st.columns([1, 1.2, 1.4], gap="medium")
+        with r1:
+            st.metric(
+                f"Ontem ({_DIAS_SEMANA[ontem.weekday()]}, {ontem:%d/%m})", _brl(_fat_ontem),
+                delta=(f"{(_fat_ontem / _meta_ontem - 1) * 100:+.0f}% vs meta 🥇 do dia "
+                       f"({_brl(_meta_ontem)})" if _meta_ontem else None),
+                help="Meta 🥇 do dia = meta Ouro do mês ÷ dias de loja do mês.",
+            )
+            st.caption(f"**{_ped_ontem}** pedidos · PA "
+                       f"**{_num(_v_ontem['Qtd Peças'].sum() / _ped_ontem, 2) if _ped_ontem else '—'}**")
+        with r2:
+            st.markdown("**Destaques de ontem**")
+            _top = _vend_hoje[_vend_hoje["Ontem"] > 0].nlargest(3, "Ontem")
+            if len(_top) == 0:
+                st.caption("Nenhuma venda registrada ontem.")
+            for i, (_, r) in enumerate(_top.iterrows()):
+                st.markdown(f"{('🥇', '🥈', '🥉')[i]} {r['Vendedor']} — {_brl_md(r['Ontem'])}")
+        with r3:
+            st.markdown("**A um dia bom de subir de nível**")
+            _perto = _vend_hoje[(_vend_hoje["Proximo Nivel"] != "") & (_vend_hoje["Falta Proximo"] > 0)
+                                & (_vend_hoje["Falta Proximo"] <= _vend_hoje["Media Dia"])]
+            _perto = _perto.assign(_r=_perto["Falta Proximo"] / _perto["Media Dia"]).sort_values("_r")
+            if len(_perto) == 0:
+                st.caption("Ninguém a menos de um dia de venda do próximo nível.")
+            for _, r in _perto.head(5).iterrows():
+                st.markdown(f"{r['Vendedor']} — falta {_brl_md(r['Falta Proximo'])} para "
+                            f"{_badge_nivel(r['Proximo Nivel'])}")
+            if len(_perto):
+                st.caption("Falta menor que a média diária do vendedor no mês.")
+
+        with st.expander("Quanto cada um precisa hoje", icon=":material/checklist:"):
+            _tab = _vend_hoje[_vend_hoje["Proximo Nivel"] != ""].assign(
+                Para=lambda d: d["Proximo Nivel"].map(_badge_nivel))
+            _tab = _tab.sort_values("Ritmo Necessario", ascending=False, na_position="last")
+            exibir(
+                _tab[["Vendedor", "Ritmo Necessario", "Para", "Falta Proximo", "Ontem", "Media Dia"]],
+                PLACAR,
+                {
+                    "Ritmo Necessario": col_moeda(
+                        "Precisa hoje", ajuda="Falta para o próximo nível ÷ dias de loja que "
+                                              "restam na janela dele no mês."),
+                    "Para": col_texto("Para"),
+                    "Falta Proximo": col_moeda("Falta no mês"),
+                    "Ontem": col_moeda("Vendeu ontem"),
+                    "Media Dia": col_moeda("Média por dia"),
+                },
+            )
 
 # =================================================================
 # BLOCO 1 — METAS (competência)
@@ -597,13 +686,10 @@ vendas_comp_rede = df_detalhado[
     & (df_detalhado["id_situacao"].isin(situacoes_venda))
 ]
 _ref_loja = metas_sel.set_index("Loja")[["PA", "Ticket Medio"]].to_dict("index")
-
-
-def _brl_md(v, casas: int = 0) -> str:
-    """R$ para texto MARKDOWN: com dois "R$" na mesma linha o Streamlit lê o
-    trecho entre os cifrões como fórmula (LaTeX) e embaralha a linha."""
-    # Espaço inquebrável: "R$" não fica no fim de uma linha e o número na outra.
-    return _brl(v, casas).replace("R$ ", "R\\$\u00a0")
+# PA na prática: % de pedidos de 1 peça e % que levou conjunto (cima + baixo).
+# Na loja (as lojas da tela) e por vendedor (na rede, "venda é venda").
+_pa_loja = indicadores_pa(vendas_comp)
+_pa_vend = indicadores_pa(vendas_comp_rede, por="VendedorID")
 
 
 def _card_vendedor(r):
@@ -656,6 +742,11 @@ def _card_vendedor(r):
             f"ticket **{_brl_md(r['Ticket Medio'])}** (loja {_brl_md(ref.get('Ticket Medio'))}) · "
             f"**{_num(r['Pedidos'])}** pedidos"
         )
+        if r["VendedorID"] in _pa_vend.index and len(_pa_loja):
+            _pv, _pl = _pa_vend.loc[r["VendedorID"]], _pa_loja.iloc[0]
+            st.caption(
+                f"1 peça **{_pv['% 1 peça']:.0f}%** dos pedidos (loja {_pl['% 1 peça']:.0f}%) · "
+                f"conjunto **{_pv['% conjunto']:.0f}%** (loja {_pl['% conjunto']:.0f}%)")
         tot_v = vend_v["Valor"].sum()
         if tot_v > 0:
             top_c = vend_v.groupby("Colegio")["Valor"].sum().sort_values(ascending=False).head(3)
@@ -726,6 +817,8 @@ else:
     vend_sel["Nível"] = vend_sel["Nivel"].map(lambda v: _badge_nivel(v))
     vend_sel["PA Nível"] = vend_sel["PA Nivel"].map(lambda v: _badge_nivel(v))
     vend_sel["Projetado"] = vend_sel["Nivel Projetado"].map(lambda v: _badge_nivel(v))
+    vend_sel["Pct 1 Peca"] = vend_sel["VendedorID"].map(_pa_vend["% 1 peça"])
+    vend_sel["Pct Conjunto"] = vend_sel["VendedorID"].map(_pa_vend["% conjunto"])
     # Ordem pelo % da meta, não pelo vendido: as cotas são diferentes, e o
     # vendido favorecia quem tem a cota maior.
     vend_sel = vend_sel.sort_values(["% da Meta", "Vendido"], ascending=False, na_position="last")
@@ -751,7 +844,7 @@ else:
         exibir(
             vend_sel[["Vendedor", "Loja", "Nível", "% da Meta", "Falta Proximo", "Ritmo Necessario",
                       "Run Rate", "Projetado", "Vendido", "Meta Ouro", "PA", "PA Meta Ouro", "PA Nível",
-                      "Pecas", "Pedidos", "Ticket Medio"]],
+                      "Pct 1 Peca", "Pct Conjunto", "Pecas", "Pedidos", "Ticket Medio"]],
             PLACAR,
             {
                 "% da Meta": col_progresso("% da meta Ouro", maximo=120),
@@ -767,6 +860,11 @@ else:
                     "Meta 🥇 Ouro", ajuda="Cota do vendedor × meta da loja (cota pelo peso do nível)."),
                 "PA": col_numero("PA", casas=2, largura="small"),
                 "PA Meta Ouro": col_numero("PA 🥇", casas=2, largura="small"),
+                "Pct 1 Peca": col_pct("1 peça", ajuda="% dos pedidos com uma peça só."),
+                "Pct Conjunto": col_pct(
+                    "Conjunto", ajuda="% dos pedidos que levaram peça de cima (camiseta, polo, "
+                                      "regata, moletom) E de baixo (calça, calção, short, "
+                                      "short-saia, legging)."),
                 "Pecas": col_pecas("Peças"),
                 "Pedidos": col_pecas("Pedidos"),
                 "Ticket Medio": col_moeda("Ticket médio", casas=2),
@@ -781,6 +879,14 @@ else:
         f"**{len(vend_sel)}** vendedor(es) · meta individual = cota × meta da loja — {_regra}. "
         "PA não se rateia: a meta de PA do vendedor é a mesma da loja."
     )
+    if len(_pa_loja):
+        _pl = _pa_loja.iloc[0]
+        st.caption(
+            f":material/lightbulb: **PA na prática** (loja, no mês): **{_pl['% conjunto']:.0f}%** dos "
+            f"pedidos levam o conjunto (cima + baixo), **{_pl['% só cima'] + _pl['% só baixo']:.0f}%** "
+            f"só uma das metades e **{_pl['% 1 peça']:.0f}%** saem com uma peça só. Oferecer a outra "
+            "metade do uniforme é a alavanca de PA que se treina — compare cada vendedor nos cards."
+        )
     with st.expander("Em que colégio cada vendedor vende", expanded=False,
                      icon=":material/grid_on:"):
         _mapa_colegio_vendedor(vend_sel)
@@ -803,6 +909,21 @@ if len(vendas_comp) > 0:
         .agg(Valor=("Valor", "sum"), Pecas=("Qtd Peças", "sum"), Pedidos=("ID_pedido", "nunique"))
         .reset_index()
     )
+    # Ano anterior: os MESMOS dias da semana, 52 semanas antes (364 dias),
+    # até o mesmo ponto do mês — comparar mês parcial com mês cheio enganaria.
+    # Colégio que vendeu lá e nada agora entra com 0 (escola perdida?).
+    _ini_c, _fim_c = date(ano_c, mes_c, 1), date(ano_c, mes_c, dia_atual)
+    _ini_a, _fim_a = _ini_c - timedelta(days=364), _fim_c - timedelta(days=364)
+    _ant_c = df_loja_base[
+        df_loja_base["id_situacao"].isin(situacoes_venda)
+        & (df_loja_base["Data"].dt.date >= _ini_a) & (df_loja_base["Data"].dt.date <= _fim_a)
+    ].groupby("Colegio")["Valor"].sum()
+    por_colegio = por_colegio.set_index("Colegio").reindex(
+        por_colegio["Colegio"].tolist() + [c for c in _ant_c.index if c not in set(por_colegio["Colegio"])],
+        fill_value=0).rename_axis("Colegio").reset_index()
+    por_colegio["Ano Anterior"] = por_colegio["Colegio"].map(_ant_c).fillna(0.0)
+    por_colegio["Var"] = [(v / a - 1) * 100 if a > 0 else None
+                          for v, a in zip(por_colegio["Valor"], por_colegio["Ano Anterior"])]
     total_col = por_colegio["Valor"].sum()
     por_colegio["Participacao"] = (por_colegio["Valor"] / total_col * 100) if total_col else 0
     por_colegio["PA"] = por_colegio["Pecas"] / por_colegio["Pedidos"].replace(0, pd.NA)
@@ -810,7 +931,7 @@ if len(vendas_comp) > 0:
 
     col_g, col_t = st.columns([1, 1])
     with col_g:
-        top = por_colegio.head(10)
+        top = por_colegio[por_colegio["Valor"] > 0].head(10)
         if colegio_selecionado != "Todos" and colegio_selecionado not in set(top["Colegio"]):
             top = pd.concat([top, por_colegio[por_colegio["Colegio"] == colegio_selecionado]])
         top = top.sort_values("Valor")
@@ -830,19 +951,24 @@ if len(vendas_comp) > 0:
         st.plotly_chart(fig_col, width="stretch")
     with col_t:
         exibir(
-            por_colegio[["Colegio", "Valor", "Participacao", "Pecas", "Pedidos", "PA"]],
+            por_colegio[["Colegio", "Valor", "Var", "Ano Anterior", "Participacao", "Pecas", "PA"]],
             PLACAR,
             {
                 "Colegio": col_colegio(),
                 "Valor": col_moeda("Faturamento"),
+                "Var": col_variacao("vs ano ant.", ajuda="Contra os mesmos dias da semana, "
+                                                         "52 semanas antes."),
+                "Ano Anterior": col_moeda("Ano anterior"),
                 "Participacao": col_progresso("Participação"),
                 "Pecas": col_pecas("Peças"),
-                "Pedidos": col_pecas("Pedidos"),
                 "PA": col_numero("PA", casas=2, largura="small"),
             },
             max_linhas=10,   # casa com o gráfico dos 10 maiores ao lado
         )
-    st.caption("Colégio não tem meta própria — é o detalhamento do resultado da loja no mês.")
+    st.caption(
+        f"Ano anterior = {_ini_a:%d/%m} a {_fim_a:%d/%m/%Y} (mesmos dias da semana, até o mesmo "
+        "ponto do mês). Colégio não tem meta própria — é o detalhamento do resultado da loja."
+    )
 else:
     st.info(f"Sem vendas registradas em {rotulo_comp} para as lojas selecionadas.")
 
@@ -884,6 +1010,94 @@ with s3:
     _fila("pronto_retirada", "Pronto p/ retirada", ":material/inventory_2:")
 with s4:
     st.metric(":material/check_circle: Atendidos no período", len(df_vendas_periodo))
+
+# Quem está na fila, com o nome do cliente para ligar: "Pronto p/ retirada"
+# parado é dinheiro na prateleira e cliente esquecido.
+# Pronto p/ retirada primeiro: é o que se resolve com um telefonema.
+_ROTULO_FILA = {"pronto_retirada": "Pronto p/ retirada", "em_andamento": "Em andamento",
+                "em_aberto": "Em aberto"}
+_fila_df = pd.concat([
+    df_loja[df_loja["id_situacao"] == status_ids[k]].assign(Fila=r, _ordem=i)
+    for i, (k, r) in enumerate(_ROTULO_FILA.items())
+])
+if len(_fila_df):
+    _fila_df = _fila_df.assign(Dias=(pd.Timestamp(hoje) - _fila_df["Data"]).dt.days)
+    _fila_df = _fila_df.sort_values(["_ordem", "Dias"], ascending=[True, False])
+    _n_retirar = int(((_fila_df["Fila"] == "Pronto p/ retirada") & (_fila_df["Dias"] > 7)).sum())
+    with st.expander(
+            f"Pedidos na fila ({len(_fila_df)})"
+            + (f" — {_n_retirar} prontos há mais de 7 dias" if _n_retirar else ""),
+            icon=":material/call:"):
+        exibir(
+            _fila_df[["Fila", "Dias", "Cliente", "Pedido", "Vendedor", "LojaConfig", "Data", "Valor"]],
+            FILA,
+            {
+                "Fila": col_texto("Situação"),
+                "Dias": col_pecas("Dias parado", ajuda="Dias desde a data do pedido."),
+                "Cliente": col_texto("Cliente", largura="medium"),
+                "Pedido": col_texto("Pedido"),
+                "Vendedor": col_texto("Vendedor"),
+                "LojaConfig": col_texto("Loja"),
+                "Data": col_data("Data"),
+                "Valor": col_moeda("Valor"),
+            },
+        )
+        st.caption("Mais antigos primeiro, dentro de cada situação. Pedido muito antigo em "
+                   "aberto pode ser só um cadastro esquecido no Bling — vale fechar lá.")
+
+
+# --- Falta de produto que custa venda (foto de AGORA) ---
+# A mesma fila da Reposição de Loja (Estoque-Alvo): produto ZERADO na loja que
+# tem venda prevista. Ou o CD tem (repor hoje) ou falta na rede (fábrica).
+@st.cache_data(show_spinner=False, max_entries=2)
+def _fila_reposicao(_dados, _config, fp_config, dia, v_dados):
+    return logistica.processar_logistica(_dados, _config, data_hoje=dia)
+
+
+with st.expander("Produtos em falta na loja agora", icon=":material/production_quantity_limits:"):
+    _rep = _fila_reposicao(dados, config, fingerprint_config(config),
+                           pd.Timestamp(hoje).strftime("%Y-%m-%d"), versao_dados(dados))
+    _rup = _rep[_rep["Loja"].isin(lojas_selecionadas) & (_rep["EstoqueLoja"] <= 0)
+                & (_rep["DemandaJanela"] > 0)]
+    if colegio_selecionado != "Todos":
+        _rup = _rup[_rup["Colegio"] == colegio_selecionado]
+    # Saldo negativo é erro de cadastro, não falta: conta à parte (a Logística trata).
+    _n_corrigir = int((_rup["Acao"] == logistica.ACAO_CORRIGIR).sum())
+    _rup = _rup[_rup["Acao"] != logistica.ACAO_CORRIGIR]
+    if len(_rup) == 0:
+        st.success("Nenhum produto com venda prevista está zerado na loja.",
+                   icon=":material/check_circle:")
+    else:
+        _rup = _rup.sort_values("DemandaJanela", ascending=False)
+        _no_cd = int((_rup["EstoqueCentral"] > 0).sum())
+        st.markdown(
+            f"**{len(_rup)}** produtos com venda prevista estão **zerados** na loja: "
+            f"**{_no_cd}** têm estoque no CD (dá para repor) e **{len(_rup) - _no_cd}** "
+            "faltam na rede toda."
+            + (f" Outros **{_n_corrigir}** estão com saldo negativo (corrigir o estoque)."
+               if _n_corrigir else "")
+        )
+        exibir(
+            _rup[["Loja", "Colegio", "Produto", "Tamanho", "DemandaJanela", "EstoqueCentral", "Acao"]],
+            FILA,
+            {
+                "Colegio": col_colegio(),
+                "Produto": col_produto(),
+                "Tamanho": col_tamanho(),
+                "DemandaJanela": col_pecas(
+                    "Venda prevista", casas=1,
+                    ajuda="Peças que a loja deve vender na janela de proteção (Reposição de Loja)."),
+                "EstoqueCentral": col_pecas("No CD"),
+                "Acao": col_texto("Ação"),
+            },
+        )
+        _paginas = paginas_do_role((identidade_atual() or (None, None, None))[2])
+        if _paginas is None or "Logística" in _paginas:
+            try:
+                st.page_link("pages/2_Logistica.py", label="Abrir a Reposição de Loja",
+                             icon=":material/local_shipping:")
+            except StreamlitPageNotFoundError:
+                pass    # página fora do menu desta sessão: sem link, sem quebrar a tela
 
 # --- Histórico diário ---
 st.markdown(f"**Histórico de vendas — {data_inicio.strftime('%d/%m')} a {data_fim.strftime('%d/%m/%Y')}**")
@@ -1041,8 +1255,14 @@ else:
         # todo dia do pico. O formato do dia muda pouco com a estação.
         _base_h = df_loja[df_loja["id_situacao"].isin(situacoes_venda) & df_loja["Hora Venda"].notna()]
         _base_h = _base_h.assign(Hora=_base_h["Hora Venda"].dt.hour, Dia=_base_h["Data"].dt.date)
+        # Só dias do MESMO horário de funcionamento: o sábado virou dia inteiro
+        # em 15/12/2026 e o perfil de meio período projetaria a tarde em zero.
+        _desde = metas.inicio_do_horario(config, dia_h)
         _anteriores = sorted({d for d in _base_h["Dia"].unique()
-                              if d.weekday() == dia_h.weekday() and d < dia_h}, reverse=True)[:8]
+                              if d.weekday() == dia_h.weekday() and d < dia_h
+                              and (_desde is None or d >= _desde)}, reverse=True)[:8]
+        if len(_anteriores) < 2:      # 1 dia não é perfil — é um dia
+            _anteriores = []
         _nome_dia = _DIAS_SEM[dia_h.weekday()]
         _tipico_txt = (f"um {_nome_dia} típico" if dia_h.weekday() >= 5
                        else f"uma {_nome_dia} típica")
@@ -1112,6 +1332,9 @@ else:
                                f"o dia{_meta_txt}.")
             else:
                 st.caption(_ref_txt)
+        elif _desde is not None:
+            st.caption(f"O horário de {_nome_dia} mudou em {_desde:%d/%m/%Y}: o perfil típico "
+                       f"(e a projeção do dia) volta quando houver 2 {_nome_dia}s no horário novo.")
 
     # ---- Visão geral: quando a loja vende ----
     with col_h2:

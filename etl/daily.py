@@ -28,6 +28,51 @@ from etl import metas
 LOTE_RECARGA_POR_MINUTO = 4
 
 
+# Peça de cima × peça de baixo, pela super categoria do cadastro: o pedido que
+# leva as duas é um CONJUNTO. Vestido, maiô, sunga etc. não entram em nenhum
+# lado. Sobrescrevível por daily.conjunto = {"cima": [...], "baixo": [...]}.
+CONJUNTO_PADRAO = {
+    "cima": ["Camiseta", "Polo", "Regata", "Moletom"],
+    "baixo": ["Calça", "Calção", "Short-Saia", "Short", "Legging"],
+}
+
+
+def conjunto(config: dict) -> dict:
+    cfg = ((config or {}).get("daily") or {}).get("conjunto") or {}
+    return {lado: set(cfg.get(lado) or CONJUNTO_PADRAO[lado]) for lado in ("cima", "baixo")}
+
+
+def indicadores_pa(vendas: pd.DataFrame, por: str = None) -> pd.DataFrame:
+    """
+    "PA na prática": de onde vem (ou não) a peça a mais. Por grupo (`por`) ou
+    no total (por=None → uma linha, índice "Total"):
+      Pedidos · PA · % 1 peça (pedidos de uma peça só) · % conjunto (levou
+      peça de cima E de baixo) · % só cima · % só baixo.
+    Espera as colunas do df_detalhado: ID_pedido, Qtd Peças, Tem Cima, Tem Baixo.
+    """
+    colunas = ["Pedidos", "PA", "% 1 peça", "% conjunto", "% só cima", "% só baixo"]
+    if len(vendas) == 0:
+        return pd.DataFrame(columns=colunas)
+    v = vendas.drop_duplicates("ID_pedido")
+    v = v.assign(
+        _um=(v["Qtd Peças"] == 1).astype(float),
+        _conj=(v["Tem Cima"] & v["Tem Baixo"]).astype(float),
+        _cima=(v["Tem Cima"] & ~v["Tem Baixo"]).astype(float),
+        _baixo=(v["Tem Baixo"] & ~v["Tem Cima"]).astype(float),
+    )
+    chave = v[por] if por else pd.Series("Total", index=v.index)
+    g = v.groupby(chave)
+    out = pd.DataFrame({
+        "Pedidos": g["ID_pedido"].nunique(),
+        "PA": g["Qtd Peças"].sum() / g["ID_pedido"].nunique(),
+        "% 1 peça": g["_um"].mean() * 100,
+        "% conjunto": g["_conj"].mean() * 100,
+        "% só cima": g["_cima"].mean() * 100,
+        "% só baixo": g["_baixo"].mean() * 100,
+    })
+    return out[colunas]
+
+
 def hora_da_venda(data: pd.Series, criado: pd.Series) -> pd.Series:
     """
     Hora local da venda, ou NaT quando `Criado Em` não é a hora da venda.
@@ -158,6 +203,13 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
     itens_c = itens.copy()
     itens_c["Colegio"] = itens_c["ID_produto"].map(map_colegio).fillna("").astype(str)
     itens_c.loc[itens_c["Colegio"].isin(["", "nan"]), "Colegio"] = "Sem Colégio"
+    if "Super_categoria" in detalhes.columns:
+        _sc = itens_c["ID_produto"].map(detalhes.set_index("ID_produto")["Super_categoria"].to_dict())
+    else:
+        _sc = pd.Series("", index=itens_c.index)
+    _lados = conjunto(config)
+    itens_c["_cima"] = _sc.isin(_lados["cima"])
+    itens_c["_baixo"] = _sc.isin(_lados["baixo"])
 
     # ---------------------------------------------------------------
     # 3. Agregar Itens por Pedido (peças reais + valor + desconto)
@@ -183,6 +235,9 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
     df_detalhado["Colegio"] = df_detalhado["Colegio"].fillna("Sem Colégio")
     df_detalhado["Qtd Peças"] = df_detalhado["ID_pedido"].map(pecas_por_pedido).fillna(0).astype(int)
     df_detalhado["Valor Bruto"] = df_detalhado["ID_pedido"].map(valor_bruto_por_pedido).fillna(0)
+    _lado = itens_c.groupby("ID_pedido")[["_cima", "_baixo"]].any()
+    df_detalhado["Tem Cima"] = df_detalhado["ID_pedido"].map(_lado["_cima"]).eq(True)
+    df_detalhado["Tem Baixo"] = df_detalhado["ID_pedido"].map(_lado["_baixo"]).eq(True)
 
     # Desconto total = Desconto do Pedido + Soma de Descontos dos Itens
     desconto_itens = df_detalhado["ID_pedido"].map(desconto_por_pedido).fillna(0)

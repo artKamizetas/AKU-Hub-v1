@@ -424,6 +424,31 @@ def calendario_da_loja(config: dict, loja: str) -> dict:
     }
 
 
+# Dia da semana cujo HORÁRIO mudou, e desde quando: {dia: "AAAA-MM-DD", …}.
+# O sábado era de meio período e passa a ser o dia inteiro em 15/12/2026. O
+# perfil hora a hora do dia típico (Daily) só pode comparar dias do MESMO
+# horário. Sobrescrevível por daily.calendario.horario_mudou_em.
+MUDANCA_HORARIO_PADRAO = {"sabado": "2026-12-15"}
+_DIA_DA_SEMANA = {"segunda": 0, "terca": 1, "terça": 1, "quarta": 2, "quinta": 3,
+                  "sexta": 4, "sabado": 5, "sábado": 5, "domingo": 6}
+
+
+def inicio_do_horario(config: dict, dia: date):
+    """
+    Desde quando vale o horário de funcionamento deste dia da semana, ou None
+    se ele nunca mudou. Só datas ≤ `dia` contam: um sábado antes da mudança
+    continua sendo comparado aos sábados de meio período.
+    """
+    cal = ((config or {}).get("daily") or {}).get("calendario") or {}
+    mudancas = cal.get("horario_mudou_em")
+    if mudancas is None:
+        mudancas = MUDANCA_HORARIO_PADRAO
+    datas = [date.fromisoformat(str(d)) for nome, d in (mudancas or {}).items()
+             if _DIA_DA_SEMANA.get(str(nome).strip().lower()) == dia.weekday()]
+    vigentes = [d for d in datas if d <= dia]
+    return max(vigentes) if vigentes else None
+
+
 def loja_aberta(dia: date, calendario: dict) -> bool:
     """A loja abre neste dia? Exceção pontual > feriado > dia da semana."""
     iso = dia.isoformat()

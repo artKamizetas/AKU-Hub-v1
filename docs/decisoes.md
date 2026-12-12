@@ -94,9 +94,33 @@ geral**: dia da semana × hora (R$ médio por dia com venda) ou vendedor × hora
 haver sábados inteiros no histórico, o perfil do sábado ainda é o de meio
 período e a projeção de sábado à tarde sai baixa.
 
-**Próxima fase:** (4) reunião do dia, PA na prática (% de pedidos de 1 peça),
-fila com idade e cliente, ruptura que custa venda. Pendência à pipeline: coluna
-própria com o `event_date` do webhook, que recarga não sobrescreve.
+**Fase 4 (feita): usos novos.** (a) **Reunião do dia** no topo (só no mês
+corrente; loja inteira): ontem — o último dia de LOJA — contra a meta Ouro do
+dia, os 3 destaques de ontem, quem está "a um dia bom" do próximo nível (falta
+≤ média diária dele no mês) e, recolhido, quanto cada um precisa hoje.
+(b) **Colégios × ano anterior**: mesmos dias da semana 52 semanas antes, até o
+mesmo ponto do mês; colégio que vendeu lá e nada agora entra com −100% (escola
+perdida?). Nova coluna pronta `ui_tabelas.col_variacao` (+12% / −8%).
+(c) **PA na prática** (`daily.indicadores_pa`, puro e testado): % de pedidos de
+1 peça e % que levou o CONJUNTO — peça de cima (Camiseta, Polo, Regata, Moletom)
+E de baixo (Calça, Calção, Short-Saia, Short, Legging), pela super categoria
+(`daily.CONJUNTO_PADRAO`, sobrescrevível por `daily.conjunto`). Medido mar–dez/
+2026: 42% dos pedidos com 1 peça, 53% só com uma das metades. Nos cards (vendedor
+× loja), na tabela e numa linha de leitura da loja. (d) **Fila com idade e
+cliente**: tabela recolhida com Pronto p/ retirada primeiro (é o telefonema),
+dias parado e nome do cliente. (e) **Produtos em falta na loja agora**: a fila
+da Reposição de Loja (`processar_logistica`, cacheada por dia) filtrada em
+estoque da loja ≤ 0 com venda prevista; separa "tem no CD" de "falta na rede";
+saldo negativo vai à parte (é erro de estoque). Link para a Logística só para
+quem tem a página (o `st.page_link` quebra se a página não está no menu).
+(f) **Sábado em horário novo**: `metas.inicio_do_horario` (default
+`{"sabado": "2026-12-15"}`, sobrescrevível em `daily.calendario.horario_mudou_em`)
+— o perfil por hora só compara dias do mesmo horário e exige 2 deles; até lá
+a tela avisa e não projeta.
+
+**Fica registrado para o futuro:** taxa de conversão (depende de contador de
+fluxo na porta). Pendência à pipeline: coluna própria com o `event_date` do
+webhook, que recarga não sobrescreve.
 
 ## 2026-12 · Meta do vendedor por nível e cota congelada no mês
 Dois problemas. (1) A tela *Vendedores por loja* mostrava todos os vendedores

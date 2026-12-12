@@ -659,3 +659,16 @@ def test_calendario_do_config_sobrescreve_default():
     assert metas.loja_aberta(date(2026, 12, 13), cal)       # domingo liberado
     assert not metas.loja_aberta(date(2026, 12, 7), cal)    # fechamento pontual
     assert metas.loja_aberta(date(2026, 12, 25), cal)       # abertura pontual vence
+
+
+def test_horario_do_sabado_mudou_em_15_12_2026():
+    # sábado antes da mudança: horário antigo (sem data de início)
+    assert metas.inicio_do_horario({}, date(2026, 12, 12)) is None
+    # sábado depois: só compara com sábados a partir de 15/12
+    assert metas.inicio_do_horario({}, date(2026, 12, 19)) == date(2026, 12, 15)
+    # outro dia da semana não mudou
+    assert metas.inicio_do_horario({}, date(2026, 12, 18)) is None
+    # config sobrescreve (e vazio desliga)
+    cfg = {"daily": {"calendario": {"horario_mudou_em": {"sexta": "2026-12-01"}}}}
+    assert metas.inicio_do_horario(cfg, date(2026, 12, 18)) == date(2026, 12, 1)
+    assert metas.inicio_do_horario(cfg, date(2026, 12, 19)) is None

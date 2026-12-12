@@ -229,6 +229,13 @@ def col_pct(rotulo: str, *, casas: int = 0, ajuda: str = None, largura="small",
         rotulo, help=ajuda, width=largura, format=f"%.{casas}f%%", **kwargs)
 
 
+def col_variacao(rotulo: str, *, casas: int = 0, ajuda: str = None, largura="small",
+                 **kwargs):
+    """Variação percentual COM SINAL (+12% / −8%), escala 0–100."""
+    return st.column_config.NumberColumn(
+        rotulo, help=ajuda, width=largura, format=f"%+.{casas}f%%", **kwargs)
+
+
 def col_progresso(rotulo: str, *, maximo: float = 100, ajuda: str = None):
     """Barra de progresso de um percentual na escala 0–100."""
     return st.column_config.ProgressColumn(

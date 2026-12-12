@@ -11,7 +11,7 @@ vendedor e o caminho do mês fechado.
 import pandas as pd
 import pytest
 
-from etl.daily import hora_da_venda, processar_daily
+from etl.daily import hora_da_venda, indicadores_pa, processar_daily
 
 
 COMP = "2026-03"
@@ -240,3 +240,48 @@ def test_detalhado_traz_hora_venda(dados_daily, config_daily):
 def test_detalhado_sem_criado_em_tem_hora_vazia(dados_daily, config_daily):
     det, _, _ = processar_daily(dados_daily, config_daily, competencia=COMP)
     assert det["Hora Venda"].isna().all()
+
+
+# ---------------------------------------------------------------------
+# PA na prática (conjunto cima + baixo, pedidos de 1 peça)
+# ---------------------------------------------------------------------
+
+def test_indicadores_pa_conta_conjunto_e_uma_peca():
+    v = pd.DataFrame({
+        "ID_pedido": ["A", "B", "C", "D"],
+        "Vendedor": ["Ana", "Ana", "Bia", "Bia"],
+        "Qtd Peças": [1, 3, 2, 1],
+        "Tem Cima": [True, True, True, False],
+        "Tem Baixo": [False, True, False, True],
+    })
+    tot = indicadores_pa(v).loc["Total"]
+    assert tot["Pedidos"] == 4
+    assert tot["PA"] == pytest.approx(7 / 4)
+    assert tot["% 1 peça"] == pytest.approx(50.0)
+    assert tot["% conjunto"] == pytest.approx(25.0)
+    assert tot["% só cima"] == pytest.approx(50.0)
+    assert tot["% só baixo"] == pytest.approx(25.0)
+
+    por = indicadores_pa(v, por="Vendedor")
+    assert por.loc["Ana", "% conjunto"] == pytest.approx(50.0)
+    assert por.loc["Bia", "% 1 peça"] == pytest.approx(50.0)
+
+
+def test_indicadores_pa_vazio_nao_quebra():
+    assert len(indicadores_pa(pd.DataFrame(columns=["ID_pedido", "Qtd Peças", "Tem Cima", "Tem Baixo"]))) == 0
+
+
+def test_detalhado_marca_cima_e_baixo_pela_super_categoria(dados_daily, config_daily):
+    dados = dict(dados_daily)
+    det_prod = dados["detalhes"].copy()
+    ids = list(det_prod["ID_produto"])
+    det_prod["Super_categoria"] = ["Camiseta", "Calça"][: len(ids)]
+    dados["detalhes"] = det_prod
+    itens = dados["itens"].copy()
+    # P1 ganha também uma peça do segundo produto → conjunto
+    itens = pd.concat([itens, itens[itens["ID_pedido"] == "P1"].assign(ID_produto=ids[1])],
+                      ignore_index=True)
+    dados["itens"] = itens
+    det, _, _ = processar_daily(dados, config_daily, competencia=COMP)
+    p1 = det[det["ID_pedido"] == "P1"].iloc[0]
+    assert bool(p1["Tem Cima"]) and bool(p1["Tem Baixo"])

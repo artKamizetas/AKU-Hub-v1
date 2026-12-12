@@ -191,6 +191,12 @@ Meta comercial em **três níveis** (Prata < Ouro < Diamante) por **loja × mês
   nunca `Criado Em` cru — ele só vale no mesmo dia de `Data` e fora de lote de
   recarga (4+ pedidos no mesmo minuto). O "dia típico" do gráfico por hora é
   PERFIL (fração do dia), não R$ — R$ misturaria baixa e pico.
+  Só compara dias do mesmo horário de funcionamento (`metas.inicio_do_horario`;
+  o sábado virou dia inteiro em 15/12/2026).
+- **PA na prática:** `daily.indicadores_pa` (% 1 peça, % conjunto cima+baixo
+  pela super categoria — `daily.conjunto(config)`); o `df_detalhado` traz
+  `Tem Cima`/`Tem Baixo` por pedido. A falta de produto do Daily é a fila da
+  Reposição (`processar_logistica`), não um cálculo próprio.
 - **Filtros do Daily:** Competência rege metas/ritmo/vendedores/colégios; Período
   (topo, padrão "Mês da competência") rege a análise do período; o Colégio só
   recorta a análise do período (metas e histórico de atingimento são sempre da loja
