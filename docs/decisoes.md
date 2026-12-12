@@ -50,14 +50,33 @@ O loader passa a trazer `Criado Em` (hora local); regra de uso: só quando cai n
 mesmo dia de `Data`. Pendência sugerida à pipeline: coluna própria com o
 `event_date` do webhook, que recarga não sobrescreve.
 
-**Próximas fases:** (2) cards de desempenho por vendedor (`st.metric` com
-`chart_data`), histórico faturamento × peças em dois painéis com eixo X
-compartilhado (não eixo duplo — ver 2026-08), colégio × vendedor com índice de
-especialização no nível do ITEM (hoje o pedido vai inteiro ao colégio dominante:
-3,4% dos pedidos, 1,1% do valor), comparativo com o ano anterior; (3) vendas por
-hora — hoje × dia típico, mapa de calor dia × hora, barras de um dia; (4) reunião
-do dia, PA na prática (% de pedidos de 1 peça), fila com idade e cliente, ruptura
-que custa venda.
+**Fase 2 (feita):** (a) **cards por vendedor** ao lado da tabela
+(`segmented_control` Cards × Tabela, mesma ordem): vendido com as vendas de cada
+dia de loja em mini barras (`st.metric(chart_data=…)`), barra de % da meta Ouro,
+semáforo da projeção (🟢 fecharia em Ouro/Diamante, 🟡 Prata, 🔴 abaixo — sempre
+com o nível escrito), falta + R$/dia de loja para o próximo nível, PA e ticket
+contra os da loja dele e os 3 colégios em que mais vende. Mês fechado mostra
+"Fechou em". (b) **Colégio × vendedor** (expander): mapa de calor em que cada
+linha soma 100% (onde está a venda de cada um) e o hover traz o índice vs equipe
+(participação do colégio no vendedor ÷ na equipe). Ficou no nível do PEDIDO
+(colégio dominante), não do item como previsto: é a mesma regra do bloco
+Colégios, o erro é 1,1% do valor, e o item exigiria expor o mapa SKU→colégio do
+ETL para a página. (c) **Histórico em dois painéis** (`make_subplots`, eixo X
+compartilhado — nunca eixo duplo): faturamento em cima, peças embaixo,
+empilhados por loja com cor FIXA pela ordem do cadastro (azul/laranja,
+validados para daltonismo — desmarcar uma loja não repinta a outra); losango =
+mesmo dia da semana no ano anterior (364 dias antes, mesmas lojas e colégio);
+linha tracejada = meta Ouro do dia (meta ÷ dias de loja, só no mês da
+competência e só sem filtro de colégio — recortada, a venda não é comparável à
+meta); hover unificado com pedidos, ticket, PA e R$/peça do dia. Saiu o seletor
+Faturamento/Peças.
+
+**Armadilha:** texto markdown com dois "R$" na mesma linha vira LaTeX — nos cards
+usa-se `_brl_md` (escapa o cifrão); `st.metric`/`st.progress` recebem `_brl`.
+
+**Próximas fases:** (3) vendas por hora — hoje × dia típico, mapa de calor dia ×
+hora, barras de um dia; (4) reunião do dia, PA na prática (% de pedidos de 1
+peça), fila com idade e cliente, ruptura que custa venda.
 
 ## 2026-12 · Meta do vendedor por nível e cota congelada no mês
 Dois problemas. (1) A tela *Vendedores por loja* mostrava todos os vendedores

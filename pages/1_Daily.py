@@ -22,6 +22,7 @@ import streamlit as st
 from auth import exigir_login
 exigir_login()
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import pandas as pd
 from datetime import timedelta, date
 
@@ -51,6 +52,18 @@ FAIXA_DIAMANTE = "rgba(148, 163, 184, 0.52)"
 COR_REALIZADO = "#1976D2"      # primária do tema (.streamlit/config.toml)
 COR_MARCADOR = "#D4A017"
 CINZA_REF = "rgba(148, 163, 184, 0.75)"
+# Cor por LOJA é identidade: fixa pela ordem do cadastro, nunca pela seleção —
+# desmarcar Natal não pode repintar Mossoró de azul. Par azul/laranja validado
+# para daltonismo (ΔE 25,8); o laranja tem contraste baixo com o fundo, por
+# isso o gráfico sempre leva legenda e o valor no hover.
+PALETA_LOJAS = ["#1976D2", "#F47230", "#00B894", "#F2A600"]
+COR_ANO_ANTERIOR = "#475569"
+# Rampa sequencial de UM matiz (claro = pouco, escuro = muito) para o mapa
+# colégio × vendedor.
+ESCALA_CALOR = [[0, "#F5F9FE"], [0.35, "#9DC8F7"], [0.7, "#338CED"], [1, "#0F4A96"]]
+# Semáforo da projeção do vendedor: a cor É a informação, mas sempre vem com
+# o nível escrito ao lado (nunca só a bolinha).
+SEMAFORO_PROJECAO = {"Diamante": "🟢", "Ouro": "🟢", "Prata": "🟡"}
 
 EMOJI_NIVEL = {"Prata": "🥈", "Ouro": "🥇", "Diamante": "💎"}
 MESES_NOME = {
@@ -88,6 +101,9 @@ dados, config = carregar_com_feedback()
 if not dados["validacao"]["ok"]:
     st.error("Dados inválidos. Verifique a página principal.")
     st.stop()
+
+COR_LOJA = {l["nome"]: PALETA_LOJAS[i % len(PALETA_LOJAS)]
+            for i, l in enumerate(config["depositos"]["lojas"])}
 
 # Título + frescor + atualização forçada na MESMA linha: no Daily o dado do dia
 # é a informação principal, e na alta (~25 pedidos/h) quem está na loja quer
@@ -573,6 +589,129 @@ sem_atribuicao = (
 )
 sem_atribuicao = sem_atribuicao[sem_atribuicao > 0]
 
+# Vendas da competência na REDE inteira: o realizado do vendedor é o dele em
+# qualquer loja ("venda é venda"), o mesmo que o df_metas_vendedor soma.
+vendas_comp_rede = df_detalhado[
+    (df_detalhado["Data"].dt.year == ano_c)
+    & (df_detalhado["Data"].dt.month == mes_c)
+    & (df_detalhado["id_situacao"].isin(situacoes_venda))
+]
+_ref_loja = metas_sel.set_index("Loja")[["PA", "Ticket Medio"]].to_dict("index")
+
+
+def _brl_md(v, casas: int = 0) -> str:
+    """R$ para texto MARKDOWN: com dois "R$" na mesma linha o Streamlit lê o
+    trecho entre os cifrões como fórmula (LaTeX) e embaralha a linha."""
+    return _brl(v, casas).replace("$", "\\$")
+
+
+def _card_vendedor(r):
+    """Um vendedor de relance: quanto vendeu (com as vendas de cada dia de loja
+    no mini gráfico), onde está na meta, se o ritmo fecha o mês, o que falta por
+    dia, e como PA/ticket se comparam com a loja dele."""
+    loja_v = r["Loja"]
+    cal_v = [metas.calendario_da_loja(config, loja_v)]
+    dias_v = [date(ano_c, mes_c, d) for d in range(1, dia_atual + 1)
+              if metas.peso_do_dia(date(ano_c, mes_c, d), cal_v) > 0]
+    vend_v = vendas_comp_rede[vendas_comp_rede["VendedorID"] == r["VendedorID"]]
+    por_dia = vend_v.groupby(vend_v["Data"].dt.date)["Valor"].sum()
+    serie = [float(por_dia.get(d, 0.0)) for d in dias_v]
+
+    with st.container(border=True):
+        _sub = " · ".join(x for x in (loja_v, r["Nivel Vendedor"]) if x)
+        _nivel = f" · {_badge_nivel(r['Nivel'])}" if r["Nivel"] else ""
+        st.markdown(f"**{r['Vendedor']}**{_nivel}  \n:gray[{_sub}]")
+        st.metric("Vendido no mês", _brl(r["Vendido"]),
+                  chart_data=serie if any(serie) else None, chart_type="bar",
+                  help="Barras: venda de cada dia de loja do mês até hoje.")
+
+        meta_ouro = r["Meta Ouro"]
+        if pd.isna(meta_ouro) or not meta_ouro:
+            st.caption("Sem meta nesta competência.")
+        else:
+            pct = r["Vendido"] / meta_ouro
+            st.progress(min(pct, 1.0),
+                        text=f"{pct * 100:.0f}% da meta 🥇 Ouro ({_brl(meta_ouro)})")
+            if not eh_mes_corrente:
+                st.markdown(f"Fechou o mês em **{_badge_nivel(r['Nivel'])}**")
+            else:
+                proj = r["Nivel Projetado"]
+                _sinal = SEMAFORO_PROJECAO.get(proj, "🔴")
+                st.markdown(
+                    f"{_sinal} No ritmo atual fecharia em **{_badge_nivel(proj)}** "
+                    f"({_brl_md(r['Run Rate'])})" if proj else
+                    f"🔴 No ritmo atual não chega à 🥈 Prata ({_brl_md(r['Run Rate'])})")
+                if r["Proximo Nivel"]:
+                    _por_dia = ("" if pd.isna(r["Ritmo Necessario"]) else
+                                f" · **{_brl_md(r['Ritmo Necessario'])}** por dia de loja")
+                    st.markdown(f"Falta **{_brl_md(r['Falta Proximo'])}** para "
+                                f"{_badge_nivel(r['Proximo Nivel'])}{_por_dia}")
+                else:
+                    st.markdown("💎 Diamante batido")
+
+        ref = _ref_loja.get(loja_v, {})
+        st.caption(
+            f"PA **{_num(r['PA'], 2)}** (loja {_num(ref.get('PA'), 2)}) · "
+            f"ticket **{_brl_md(r['Ticket Medio'])}** (loja {_brl_md(ref.get('Ticket Medio'))}) · "
+            f"**{_num(r['Pedidos'])}** pedidos"
+        )
+        tot_v = vend_v["Valor"].sum()
+        if tot_v > 0:
+            top_c = vend_v.groupby("Colegio")["Valor"].sum().sort_values(ascending=False).head(3)
+            st.caption(":material/school: " + " · ".join(
+                f"{c} {v / tot_v * 100:.0f}%" for c, v in top_c.items()))
+
+
+def _mapa_colegio_vendedor(vend_sel):
+    """Onde está a venda de cada vendedor: linha = vendedor, coluna = colégio,
+    célula = % da venda DELE naquele colégio (cada linha soma 100%). O hover
+    compara com a equipe: índice 1,8 = vende proporcionalmente quase o dobro
+    desse colégio que o conjunto dos vendedores da tela."""
+    base = vendas_comp_rede[vendas_comp_rede["VendedorID"].isin(set(vend_sel["VendedorID"]))]
+    if len(base) == 0:
+        st.info("Sem vendas dos vendedores da tela nesta competência.")
+        return
+    top = base.groupby("Colegio")["Valor"].sum().sort_values(ascending=False)
+    top_cols = list(top.index[:10])
+    base = base.assign(ColegioMapa=base["Colegio"].where(base["Colegio"].isin(top_cols), "Outros"))
+    colunas = top_cols + (["Outros"] if (base["ColegioMapa"] == "Outros").any() else [])
+    valor = base.pivot_table(index="Vendedor", columns="ColegioMapa", values="Valor",
+                             aggfunc="sum", fill_value=0).reindex(columns=colunas, fill_value=0)
+    pedidos = base.pivot_table(index="Vendedor", columns="ColegioMapa", values="ID_pedido",
+                               aggfunc="nunique", fill_value=0).reindex(
+        index=valor.index, columns=colunas, fill_value=0)
+    ordem = [v for v in vend_sel["Vendedor"] if v in valor.index]   # mesma ordem dos cards
+    valor, pedidos = valor.loc[ordem], pedidos.loc[ordem]
+
+    share = valor.div(valor.sum(axis=1).replace(0, pd.NA), axis=0).fillna(0) * 100
+    share_equipe = valor.sum(axis=0) / valor.values.sum() * 100
+    indice = share.div(share_equipe.replace(0, pd.NA), axis=1).fillna(0)
+
+    custom = [[[_brl(valor.iat[i, j]), int(pedidos.iat[i, j]), _num(indice.iat[i, j], 1)]
+               for j in range(len(colunas))] for i in range(len(ordem))]
+    fig = go.Figure(go.Heatmap(
+        z=share.values, x=colunas, y=ordem, colorscale=ESCALA_CALOR, zmin=0,
+        text=[[(f"{v:.0f}%" if v >= 0.5 else "") for v in linha] for linha in share.values],
+        texttemplate="%{text}", customdata=custom, xgap=2, ygap=2,
+        colorbar=dict(title="% da venda<br>do vendedor", ticksuffix="%"),
+        hovertemplate=("<b>%{y}</b> · %{x}<br>%{z:.0f}% da venda dele (%{customdata[0]}, "
+                       "%{customdata[1]} pedidos)<br>Índice vs equipe: %{customdata[2]}×"
+                       "<extra></extra>"),
+    ))
+    _pt(fig).update_layout(
+        height=max(240, 44 * len(ordem) + 90),
+        xaxis=dict(title="", side="top"), yaxis=dict(title="", autorange="reversed"),
+        margin=dict(t=60, b=10, l=10, r=10),
+    )
+    st.plotly_chart(fig, width="stretch")
+    st.caption(
+        "Cada linha soma 100%: onde está a venda de cada vendedor no mês. Passe o mouse para "
+        "o **índice vs equipe** — acima de 1 o vendedor vende proporcionalmente mais daquele "
+        "colégio que a equipe; é onde ele é forte. Pedido com mais de um colégio conta no "
+        "colégio da maior parte das peças (mesma regra do bloco Colégios)."
+    )
+
+
 if len(vend_sel) == 0:
     st.info(
         "Nenhum vendedor atribuído às lojas selecionadas nesta competência. "
@@ -590,31 +729,48 @@ else:
     # vendido favorecia quem tem a cota maior.
     vend_sel = vend_sel.sort_values(["% da Meta", "Vendido"], ascending=False, na_position="last")
 
-    # Ordem de leitura: quem é → como está na meta → o que precisa fazer → os números que explicam.
-    exibir(
-        vend_sel[["Vendedor", "Loja", "Nível", "% da Meta", "Falta Proximo", "Ritmo Necessario",
-                  "Run Rate", "Projetado", "Vendido", "Meta Ouro", "PA", "PA Meta Ouro", "PA Nível",
-                  "Pecas", "Pedidos", "Ticket Medio"]],
-        PLACAR,
-        {
-            "% da Meta": col_progresso("% da meta Ouro", maximo=120),
-            "Falta Proximo": col_moeda("Falta p/ próximo"),
-            "Ritmo Necessario": col_moeda(
-                "Por dia", ajuda="Quanto precisa vender por dia de loja, até o fim da janela "
-                                 "dele no mês, para chegar ao próximo nível."),
-            "Run Rate": col_moeda(
-                "Projeção", ajuda="Média por dia de loja trabalhado × dias de loja da janela dele."),
-            "Projetado": col_texto("Fecharia em"),
-            "Vendido": col_moeda("Vendido"),
-            "Meta Ouro": col_moeda(
-                "Meta 🥇 Ouro", ajuda="Cota do vendedor × meta da loja (cota pelo peso do nível)."),
-            "PA": col_numero("PA", casas=2, largura="small"),
-            "PA Meta Ouro": col_numero("PA 🥇", casas=2, largura="small"),
-            "Pecas": col_pecas("Peças"),
-            "Pedidos": col_pecas("Pedidos"),
-            "Ticket Medio": col_moeda("Ticket médio", casas=2),
-        },
-    )
+    # Cards = cada vendedor por inteiro (a conversa individual); Tabela =
+    # todos lado a lado (a comparação). Mesma ordem nos dois.
+    visao_vend = st.segmented_control(
+        "Visão dos vendedores", ["Cards", "Tabela"], default="Cards",
+        format_func={"Cards": ":material/view_module: Cards",
+                     "Tabela": ":material/table: Tabela"}.get,
+        key="daily_vend_visao", label_visibility="collapsed",
+    ) or "Cards"
+
+    if visao_vend == "Cards":
+        _por_linha = 3
+        for i in range(0, len(vend_sel), _por_linha):
+            for col, (_, r) in zip(st.columns(_por_linha),
+                                   vend_sel.iloc[i:i + _por_linha].iterrows()):
+                with col:
+                    _card_vendedor(r)
+    else:
+        # Ordem de leitura: quem é → como está na meta → o que precisa fazer → os números que explicam.
+        exibir(
+            vend_sel[["Vendedor", "Loja", "Nível", "% da Meta", "Falta Proximo", "Ritmo Necessario",
+                      "Run Rate", "Projetado", "Vendido", "Meta Ouro", "PA", "PA Meta Ouro", "PA Nível",
+                      "Pecas", "Pedidos", "Ticket Medio"]],
+            PLACAR,
+            {
+                "% da Meta": col_progresso("% da meta Ouro", maximo=120),
+                "Falta Proximo": col_moeda("Falta p/ próximo"),
+                "Ritmo Necessario": col_moeda(
+                    "Por dia", ajuda="Quanto precisa vender por dia de loja, até o fim da janela "
+                                     "dele no mês, para chegar ao próximo nível."),
+                "Run Rate": col_moeda(
+                    "Projeção", ajuda="Média por dia de loja trabalhado × dias de loja da janela dele."),
+                "Projetado": col_texto("Fecharia em"),
+                "Vendido": col_moeda("Vendido"),
+                "Meta Ouro": col_moeda(
+                    "Meta 🥇 Ouro", ajuda="Cota do vendedor × meta da loja (cota pelo peso do nível)."),
+                "PA": col_numero("PA", casas=2, largura="small"),
+                "PA Meta Ouro": col_numero("PA 🥇", casas=2, largura="small"),
+                "Pecas": col_pecas("Peças"),
+                "Pedidos": col_pecas("Pedidos"),
+                "Ticket Medio": col_moeda("Ticket médio", casas=2),
+            },
+        )
     _n_def = int(vend_sel["Cota Definida"].fillna(False).astype(bool).sum())
     _regra = ("cotas **definidas** para o mês (quem entra depois ganha a sua sem mudar a dos outros)"
               if _n_def == len(vend_sel) else
@@ -624,6 +780,9 @@ else:
         f"**{len(vend_sel)}** vendedor(es) · meta individual = cota × meta da loja — {_regra}. "
         "PA não se rateia: a meta de PA do vendedor é a mesma da loja."
     )
+    with st.expander("Em que colégio cada vendedor vende", expanded=False,
+                     icon=":material/grid_on:"):
+        _mapa_colegio_vendedor(vend_sel)
 
 if len(sem_atribuicao) > 0:
     st.caption(
@@ -729,54 +888,112 @@ with s4:
 st.markdown(f"**Histórico de vendas — {data_inicio.strftime('%d/%m')} a {data_fim.strftime('%d/%m/%Y')}**")
 
 if len(df_vendas_periodo) > 0:
-    # Uma métrica por vez, num eixo só: faturamento e peças têm escalas
-    # diferentes e o eixo duplo da versão anterior distorcia a comparação.
-    metrica = st.segmented_control(
-        "Métrica", ["Faturamento", "Peças"], default="Faturamento",
-        key="daily_metrica_hist", label_visibility="collapsed",
-    ) or "Faturamento"
-
-    diario = (
-        df_vendas_periodo
-        .groupby(df_vendas_periodo["Data"].dt.date)
-        .agg({"Valor": "sum", "Qtd Peças": "sum"})
-        .reset_index()
-    )
-    diario.columns = ["Data", "Valor", "Pecas"]
+    # Faturamento e peças em DOIS painéis com o mesmo eixo de dias — não eixo
+    # duplo (escalas diferentes no mesmo gráfico distorcem a comparação). O
+    # mesmo dia fica alinhado de cima para baixo: muito R$ com poucas peças =
+    # ticket alto; o contrário = muita peça barata. Cada loja tem a sua cor.
+    #
     # Só DIAS DE LOJA no eixo e na média: o domingo entrava como zero e puxava
-    # a média para baixo (~10% no print de 01–10/12/2026). Dia de loja sem
-    # venda continua entrando como zero — esse é real.
-    # Dia marcado como fechado que teve venda (abriu excepcionalmente) entra também.
-    _dias_loja = {
+    # a média para baixo. Dia de loja sem venda entra como zero (é real); dia
+    # marcado fechado que teve venda (abriu excepcionalmente) entra também.
+    _dia = df_vendas_periodo["Data"].dt.date
+    eixo = sorted({
         d.date() for d in pd.date_range(data_inicio, data_fim, freq="D")
         if metas.peso_do_dia(d.date(), calendarios_sel) > 0
-    } | set(diario["Data"])
-    todos_dias = pd.DataFrame({"Data": sorted(_dias_loja)})
-    diario = todos_dias.merge(diario, on="Data", how="left").fillna(0).sort_values("Data")
-
-    if metrica == "Faturamento":
-        col_y, titulo_y, fmt = "Valor", "Faturamento (R$)", "R$ %{y:,.0f}"
-    else:
-        col_y, titulo_y, fmt = "Pecas", "Peças vendidas", "%{y:,.0f} peças"
-
+    } | set(_dia))
     # Eixo por CATEGORIA (dd/mm): num eixo de datas o domingo tirado da série
     # ainda deixaria o buraco. Rótulo em pt-BR — o eixo de data do Plotly saía "Dec 1".
-    _dias_sem = ("seg", "ter", "qua", "qui", "sex", "sáb", "dom")
-    fig = go.Figure(go.Bar(
-        x=[f"{d:%d/%m}" for d in diario["Data"]], y=diario[col_y],
-        customdata=[_dias_sem[d.weekday()] for d in diario["Data"]],
-        marker_color=COR_REALIZADO,
-        hovertemplate="<b>%{customdata} %{x}</b><br>" + fmt + "<extra></extra>",
-    ))
-    media = diario[col_y].mean()
-    fig.add_hline(y=media, line=dict(color=CINZA_REF, width=2, dash="dash"),
-                  annotation_text=(f"média por dia de loja "
-                                   f"{_num(media, 0) if metrica != 'Faturamento' else _brl(media)}"),
-                  annotation_position="top left")
+    rotulos = [f"{d:%d/%m}" for d in eixo]
+    _dias_sem = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
+
+    por_loja = df_vendas_periodo.groupby([_dia, "LojaConfig"]).agg(
+        Valor=("Valor", "sum"), Pecas=("Qtd Peças", "sum"))
+    total = (df_vendas_periodo.groupby(_dia)
+             .agg(Valor=("Valor", "sum"), Pecas=("Qtd Peças", "sum"),
+                  Pedidos=("ID_pedido", "nunique"))
+             .reindex(eixo, fill_value=0))
+    _ped = total["Pedidos"].replace(0, pd.NA)
+    resumo_dia = [
+        [_dias_sem[d.weekday()], int(total.at[d, "Pedidos"]),
+         _brl(total.at[d, "Valor"] / _ped[d]) if pd.notna(_ped[d]) else "—",
+         _num(total.at[d, "Pecas"] / _ped[d], 2) if pd.notna(_ped[d]) else "—",
+         _brl(total.at[d, "Valor"] / total.at[d, "Pecas"], 2) if total.at[d, "Pecas"] else "—"]
+        for d in eixo
+    ]
+
+    # Ano anterior no MESMO DIA DA SEMANA (364 dias antes), mesmas lojas e
+    # colégio: compara segunda com segunda, não 10/12 (quarta) com 10/12 (terça).
+    _hist = df_loja[df_loja["id_situacao"].isin(situacoes_venda)]
+    _ant = _hist.groupby(_hist["Data"].dt.date).agg(Valor=("Valor", "sum"), Pecas=("Qtd Peças", "sum"))
+    _datas_ant = [d - timedelta(days=364) for d in eixo]
+    ant_valor = [float(_ant["Valor"].get(d, 0.0)) for d in _datas_ant]
+    ant_pecas = [float(_ant["Pecas"].get(d, 0.0)) for d in _datas_ant]
+    tem_ant = any(ant_valor)
+
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.09,
+                        subplot_titles=("Faturamento (R$)", "Peças vendidas"))
+    for loja in [l for l in COR_LOJA if l in lojas_selecionadas]:
+        _l = (por_loja.xs(loja, level="LojaConfig") if loja in por_loja.index.get_level_values(1)
+              else pd.DataFrame(columns=["Valor", "Pecas"]))
+        for linha, col_y, fmt in ((1, "Valor", "R$ %{y:,.0f}"), (2, "Pecas", "%{y:,.0f} peças")):
+            fig.add_trace(go.Bar(
+                x=rotulos, y=[float(_l[col_y].get(d, 0.0)) for d in eixo],
+                name=loja, legendgroup=loja, showlegend=(linha == 1),
+                marker=dict(color=COR_LOJA[loja], line=dict(width=0)),
+                hovertemplate=f"{loja}: {fmt}<extra></extra>",
+            ), row=linha, col=1)
+
+    # Totais do dia no hover (marcador invisível): pedidos, ticket, PA e preço
+    # médio por peça — o que explica a diferença entre os dois painéis.
+    fig.add_trace(go.Scatter(
+        x=rotulos, y=total["Valor"], mode="markers", marker=dict(opacity=0),
+        showlegend=False, customdata=resumo_dia,
+        hovertemplate=("<b>%{customdata[0]}</b> · total R$ %{y:,.0f}<br>%{customdata[1]} pedidos · "
+                       "ticket %{customdata[2]} · PA %{customdata[3]} · %{customdata[4]}/peça"
+                       "<extra></extra>"),
+    ), row=1, col=1)
+
+    if tem_ant:
+        _rot_ant = f"Mesmo dia da semana em {min(_datas_ant).year}" if min(_datas_ant).year == max(_datas_ant).year \
+            else "Mesmo dia da semana, ano anterior"
+        _cd_ant = [f"{d:%d/%m/%Y}" for d in _datas_ant]
+        for linha, ys, fmt in ((1, ant_valor, "R$ %{y:,.0f}"), (2, ant_pecas, "%{y:,.0f} peças")):
+            fig.add_trace(go.Scatter(
+                x=rotulos, y=ys, mode="markers", name=_rot_ant, legendgroup="ant",
+                showlegend=(linha == 1), customdata=_cd_ant,
+                marker=dict(symbol="diamond", size=9, color=COR_ANO_ANTERIOR,
+                            line=dict(color="white", width=2)),
+                hovertemplate=f"Ano anterior (%{{customdata}}): {fmt}<extra></extra>",
+            ), row=linha, col=1)
+
+    # Meta do dia: a meta 🥇 Ouro da competência dividida pelos dias de loja
+    # (feriado municipal com as duas lojas na tela = meio dia). Só com a loja
+    # inteira — recortada por colégio, a venda não é comparável à meta.
+    if agg_fat["metas"] and colegio_selecionado == "Todos" and dias_tot:
+        _ouro = agg_fat["metas"]["ouro"]
+        meta_dia = [(_ouro * metas.peso_do_dia(d, calendarios_sel) / dias_tot)
+                    if (d.year, d.month) == (ano_c, mes_c) else None for d in eixo]
+        if any(m for m in meta_dia):
+            fig.add_trace(go.Scatter(
+                x=rotulos, y=meta_dia, mode="lines", name="Meta 🥇 Ouro do dia",
+                line=dict(color=COR_MARCADOR, width=2, dash="dash", shape="hvh"),
+                hovertemplate="Meta 🥇 do dia: R$ %{y:,.0f}<extra></extra>",
+            ), row=1, col=1)
+
+    for linha, col_y, txt in ((1, "Valor", _brl), (2, "Pecas", lambda v: f"{_num(v)} peças")):
+        _media = total[col_y].mean()
+        fig.add_hline(y=_media, line=dict(color=CINZA_REF, width=1.5, dash="dot"),
+                      annotation_text=f"média por dia de loja {txt(_media)}",
+                      annotation_position="top left", annotation_font_size=11,
+                      row=linha, col=1)
+
     _pt(fig).update_layout(
-        height=340, yaxis=dict(title=titulo_y), xaxis=dict(title="", type="category"),
-        margin=dict(t=30, b=40), showlegend=False,
+        height=560, barmode="stack", bargap=0.2, hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="left", x=0),
+        margin=dict(t=70, b=30, l=10, r=10),
     )
+    fig.update_xaxes(type="category")
+    fig.update_yaxes(rangemode="tozero")
     st.plotly_chart(fig, width="stretch")
 else:
     st.info("Sem vendas no período selecionado.")

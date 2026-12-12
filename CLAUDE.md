@@ -181,6 +181,12 @@ Meta comercial em **três níveis** (Prata < Ouro < Diamante) por **loja × mês
   R$/dia 40% menor). Hoje conta como decorrido. Média do histórico diário e retas do
   *Ritmo do mês* usam o mesmo calendário. Vendedor que vende em outra loja: a venda
   conta para a meta PESSOAL dele ("venda é venda").
+- **Vendedores no Daily:** cards (padrão) × tabela, mesma ordem (% da meta). O
+  card e o mapa colégio × vendedor usam a venda do vendedor na REDE ("venda é
+  venda"), igual ao `df_metas_vendedor`. Histórico diário = dois painéis com X
+  compartilhado (faturamento / peças), cor por loja fixa pela ordem do cadastro
+  (`COR_LOJA`), ano anterior no mesmo dia da semana (−364 dias). Texto markdown
+  com valor em R$ usa `_brl_md` (dois cifrões na linha viram LaTeX).
 - **Filtros do Daily:** Competência rege metas/ritmo/vendedores/colégios; Período
   (topo, padrão "Mês da competência") rege a análise do período; o Colégio só
   recorta a análise do período (metas e histórico de atingimento são sempre da loja
