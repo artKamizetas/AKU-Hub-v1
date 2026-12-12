@@ -21,6 +21,30 @@ from etl import demanda
 from etl import metas
 
 
+# Pedidos criados no MESMO minuto a partir dos quais o lote é recarga do
+# espelho, não venda: a loja nunca passou de 3 pedidos/minuto (dez/2025–dez/2026),
+# e as recargas gravam dezenas a milhares no mesmo minuto (jan/2026: 625 pedidos
+# em 27 minutos).
+LOTE_RECARGA_POR_MINUTO = 4
+
+
+def hora_da_venda(data: pd.Series, criado: pd.Series) -> pd.Series:
+    """
+    Hora local da venda, ou NaT quando `Criado Em` não é a hora da venda.
+
+    `pedidos.data` é só a data; `created_at` é gravado pelo webhook ~5 s depois
+    do pedido, mas recargas do espelho o sobrescrevem. Vale quando (1) cai no
+    mesmo dia de `Data` e (2) não faz parte de um lote (≥ LOTE_RECARGA_POR_MINUTO
+    pedidos no mesmo minuto). Recebe TODOS os pedidos — o lote se mede no
+    espelho inteiro, não na loja filtrada.
+    """
+    criado = pd.to_datetime(criado, errors="coerce")
+    mesmo_dia = criado.dt.normalize() == pd.to_datetime(data, errors="coerce").dt.normalize()
+    minuto = criado.dt.floor("min")
+    em_lote = minuto.map(minuto.value_counts()).fillna(0) >= LOTE_RECARGA_POR_MINUTO
+    return criado.where(mesmo_dia & ~em_lote)
+
+
 def _linha_resumo(vendido, pecas, pedidos, desconto, metas_fat, metas_pa,
                    dias_decorridos, dias_totais, origem) -> dict:
     """Colunas comuns a uma linha de Loja ou Vendedor: realizado + resumo de
@@ -123,10 +147,12 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
     ped["NomeVendedor"] = ped["Vendedor"].map(map_vend).fillna("Vend " + ped["Vendedor"])
     ped["Situacao"] = ped["id_situacao"].map(map_sit).fillna("Sit " + ped["id_situacao"].astype(str))
     ped["LojaConfig"] = ped["Loja ID"].map(map_id_nome).fillna("")
+    ped["Hora Venda"] = (hora_da_venda(ped["Data"], ped["Criado Em"]) if "Criado Em" in ped.columns
+                         else pd.Series(pd.NaT, index=ped.index, dtype="datetime64[ns]"))
 
     ped_cols = ped[["ID", "Data", "NomeLoja", "NomeVendedor", "Vendedor", "Cliente",
                      "Pedido", "Situacao", "id_situacao", "Loja ID", "LojaConfig", "Desconto",
-                     ]].rename(columns={"ID": "ID_pedido", "Vendedor": "VendedorID"})
+                     "Hora Venda"]].rename(columns={"ID": "ID_pedido", "Vendedor": "VendedorID"})
 
     # Enriquecer itens com colégio
     itens_c = itens.copy()

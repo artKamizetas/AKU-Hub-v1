@@ -187,6 +187,10 @@ Meta comercial em **três níveis** (Prata < Ouro < Diamante) por **loja × mês
   compartilhado (faturamento / peças), cor por loja fixa pela ordem do cadastro
   (`COR_LOJA`), ano anterior no mesmo dia da semana (−364 dias). Texto markdown
   com valor em R$ usa `_brl_md` (dois cifrões na linha viram LaTeX).
+- **Hora da venda:** use `Hora Venda` do `df_detalhado` (`daily.hora_da_venda`),
+  nunca `Criado Em` cru — ele só vale no mesmo dia de `Data` e fora de lote de
+  recarga (4+ pedidos no mesmo minuto). O "dia típico" do gráfico por hora é
+  PERFIL (fração do dia), não R$ — R$ misturaria baixa e pico.
 - **Filtros do Daily:** Competência rege metas/ritmo/vendedores/colégios; Período
   (topo, padrão "Mês da competência") rege a análise do período; o Colégio só
   recorta a análise do período (metas e histórico de atingimento são sempre da loja

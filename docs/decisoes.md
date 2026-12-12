@@ -74,9 +74,29 @@ Faturamento/Peças.
 **Armadilha:** texto markdown com dois "R$" na mesma linha vira LaTeX — nos cards
 usa-se `_brl_md` (escapa o cifrão); `st.metric`/`st.progress` recebem `_brl`.
 
-**Próximas fases:** (3) vendas por hora — hoje × dia típico, mapa de calor dia ×
-hora, barras de um dia; (4) reunião do dia, PA na prática (% de pedidos de 1
-peça), fila com idade e cliente, ruptura que custa venda.
+**Fase 3 (feita): vendas por horário.** A hora é `Hora Venda`
+(`etl/daily.hora_da_venda`): o `Criado Em` só vale quando (1) cai no mesmo dia de
+`Data` e (2) não faz parte de um LOTE — 4+ pedidos no mesmo minuto no espelho
+inteiro (`LOTE_RECARGA_POR_MINUTO`). Só a regra (1) não bastava: em jan/2026, 625
+pedidos "do mesmo dia" caíam em 27 minutos (até 95 no mesmo minuto) — recarga
+feita no próprio dia. A loja nunca passou de 3 pedidos/minuto em 13 meses.
+Cobertura: 100% desde mar/2026, salvo parte de jul–ago/2026; a tela avisa quando
+o período tem venda sem hora. Na tela, dois quadros lado a lado:
+(a) **um dia** (seletor com os dias do período) em barras por hora e loja, com o
+**perfil** do mesmo dia da semana (8 últimas ocorrências) — em FRAÇÃO do dia, não
+em R$: o valor absoluto comparava o sábado do pico com os 8 sábados da baixa e
+dava "+150%" todo dia. Para hoje, projeta o fechamento (vendido ÷ fração que o
+dia típico já fez até agora, só depois de 10% do dia) e mostra a meta Ouro do
+dia; a hora "agora" é de America/Fortaleza (o Cloud roda em UTC). (b) **visão
+geral**: dia da semana × hora (R$ médio por dia com venda) ou vendedor × hora
+(total do período — escala e almoço). Os dois seguem lojas, período e colégio.
+**Limitação conhecida:** o sábado passa a abrir o dia inteiro em 15/12/2026; até
+haver sábados inteiros no histórico, o perfil do sábado ainda é o de meio
+período e a projeção de sábado à tarde sai baixa.
+
+**Próxima fase:** (4) reunião do dia, PA na prática (% de pedidos de 1 peça),
+fila com idade e cliente, ruptura que custa venda. Pendência à pipeline: coluna
+própria com o `event_date` do webhook, que recarga não sobrescreve.
 
 ## 2026-12 · Meta do vendedor por nível e cota congelada no mês
 Dois problemas. (1) A tela *Vendedores por loja* mostrava todos os vendedores

@@ -602,7 +602,8 @@ _ref_loja = metas_sel.set_index("Loja")[["PA", "Ticket Medio"]].to_dict("index")
 def _brl_md(v, casas: int = 0) -> str:
     """R$ para texto MARKDOWN: com dois "R$" na mesma linha o Streamlit lê o
     trecho entre os cifrões como fórmula (LaTeX) e embaralha a linha."""
-    return _brl(v, casas).replace("$", "\\$")
+    # Espaço inquebrável: "R$" não fica no fim de uma linha e o número na outra.
+    return _brl(v, casas).replace("R$ ", "R\\$\u00a0")
 
 
 def _card_vendedor(r):
@@ -989,7 +990,8 @@ if len(df_vendas_periodo) > 0:
 
     _pt(fig).update_layout(
         height=560, barmode="stack", bargap=0.2, hovermode="x unified",
-        legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="left", x=0),
+        legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="left", x=0,
+                    traceorder="normal"),
         margin=dict(t=70, b=30, l=10, r=10),
     )
     fig.update_xaxes(type="category")
@@ -997,6 +999,191 @@ if len(df_vendas_periodo) > 0:
     st.plotly_chart(fig, width="stretch")
 else:
     st.info("Sem vendas no período selecionado.")
+
+# --- Vendas por horário ---
+# A hora vem de `Hora Venda` (etl/daily.hora_da_venda: o `created_at` do
+# webhook, só quando é a hora da venda e não a de uma recarga do espelho).
+st.markdown("**Vendas por horário**")
+_DIAS_SEM = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
+_vend_hora = df_vendas_periodo[df_vendas_periodo["Hora Venda"].notna()]
+_vend_hora = _vend_hora.assign(Hora=_vend_hora["Hora Venda"].dt.hour,
+                               Dia=_vend_hora["Data"].dt.date)
+
+if len(df_vendas_periodo) == 0:
+    st.info("Sem vendas no período selecionado.")
+elif len(_vend_hora) == 0:
+    st.info("Nenhuma venda do período tem hora registrada (a hora existe desde mar/2026).")
+else:
+    _cobertura = len(_vend_hora) / len(df_vendas_periodo)
+    # Faixa de horas: o horário da loja (8h–17h) + qualquer hora com venda.
+    _horas = list(range(min(8, _vend_hora["Hora"].min()), max(17, _vend_hora["Hora"].max()) + 1))
+    _rot_h = [f"{h}h" for h in _horas]
+    col_h1, col_h2 = st.columns(2, gap="medium")
+
+    # ---- Um dia, contra o dia típico ----
+    with col_h1:
+        _dias_com_hora = sorted(_vend_hora["Dia"].unique(), reverse=True)
+        # A key leva o período: trocar o período troca a lista de dias, e a
+        # escolha antiga não pode sobreviver apontando para fora dela.
+        dia_h = st.selectbox(
+            "Dia", _dias_com_hora, index=0,
+            format_func=lambda d: f"{_DIAS_SEM[d.weekday()]}, {d:%d/%m/%Y}",
+            key=f"daily_dia_hora_{data_inicio}_{data_fim}",
+            help="Dias do período com venda. A referência cinza é a média das últimas "
+                 "8 vezes em que a loja abriu nesse mesmo dia da semana.",
+        )
+        _do_dia = _vend_hora[_vend_hora["Dia"] == dia_h]
+
+        # PERFIL do dia típico: que fração do dia sai em cada hora, nas 8 últimas
+        # vezes do MESMO dia da semana antes do dia escolhido (mesmas lojas e
+        # colégio, qualquer que seja o período). Fração, não R$: em dezembro os
+        # 8 sábados anteriores são da baixa, e o valor absoluto dizia "+150%"
+        # todo dia do pico. O formato do dia muda pouco com a estação.
+        _base_h = df_loja[df_loja["id_situacao"].isin(situacoes_venda) & df_loja["Hora Venda"].notna()]
+        _base_h = _base_h.assign(Hora=_base_h["Hora Venda"].dt.hour, Dia=_base_h["Data"].dt.date)
+        _anteriores = sorted({d for d in _base_h["Dia"].unique()
+                              if d.weekday() == dia_h.weekday() and d < dia_h}, reverse=True)[:8]
+        _nome_dia = _DIAS_SEM[dia_h.weekday()]
+        _tipico_txt = (f"um {_nome_dia} típico" if dia_h.weekday() >= 5
+                       else f"uma {_nome_dia} típica")
+        _ref = _base_h[_base_h["Dia"].isin(_anteriores)].groupby("Hora")["Valor"].sum()
+        perfil = (_ref / _ref.sum()) if _ref.sum() > 0 else pd.Series(dtype=float)
+
+        # Total que o perfil reparte: o do dia, se já fechou; hoje, a PROJEÇÃO
+        # (vendido ÷ fração que um dia típico já fez até agora). Antes de ~10%
+        # do dia a projeção é ruído — não se mostra.
+        _feito = float(_do_dia["Valor"].sum())
+        _total_ref, _frac_agora, _agora_ts = _feito, None, None
+        if dia_h == hoje and len(perfil):
+            # Hora de Natal/Mossoró, não a do servidor (o Cloud roda em UTC).
+            _agora_ts = pd.Timestamp.now(tz="America/Fortaleza")
+            _frac_agora = (float(perfil[perfil.index < _agora_ts.hour].sum())
+                           + float(perfil.get(_agora_ts.hour, 0.0)) * _agora_ts.minute / 60)
+            _total_ref = _feito / _frac_agora if _frac_agora >= 0.10 else None
+
+        fig_dia = go.Figure()
+        for loja in [l for l in COR_LOJA if l in lojas_selecionadas]:
+            _l = _do_dia[_do_dia["LojaConfig"] == loja].groupby("Hora").agg(
+                Valor=("Valor", "sum"), Pedidos=("ID_pedido", "nunique"))
+            if len(_l) == 0:
+                continue
+            fig_dia.add_trace(go.Bar(
+                x=_rot_h, y=[float(_l["Valor"].get(h, 0.0)) for h in _horas], name=loja,
+                marker=dict(color=COR_LOJA[loja], line=dict(width=0)),
+                customdata=[int(_l["Pedidos"].get(h, 0)) for h in _horas],
+                hovertemplate=f"{loja}: R$ %{{y:,.0f}} · %{{customdata}} pedidos<extra></extra>",
+            ))
+        if len(perfil) and _total_ref:
+            fig_dia.add_trace(go.Scatter(
+                x=_rot_h, y=[float(perfil.get(h, 0.0)) * _total_ref for h in _horas],
+                mode="lines+markers", name=_tipico_txt.split(" ", 1)[1].capitalize(),
+                line=dict(color=COR_ANO_ANTERIOR, width=2), marker=dict(size=7),
+                customdata=[float(perfil.get(h, 0.0)) * 100 for h in _horas],
+                hovertemplate="Típico: R$ %{y:,.0f} (%{customdata:.0f}% do dia)<extra></extra>",
+            ))
+        _pt(fig_dia).update_layout(
+            height=340, barmode="stack", bargap=0.2, hovermode="x unified",
+            yaxis=dict(title="Faturamento (R$)", rangemode="tozero"),
+            xaxis=dict(title="", type="category"),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0,
+                        traceorder="normal"),
+            margin=dict(t=40, b=30, l=10, r=10),
+        )
+        st.plotly_chart(fig_dia, width="stretch")
+
+        if len(perfil):
+            _ref_txt = (f"Linha cinza: como {_tipico_txt} reparte as vendas ao longo do dia "
+                        f"(média das últimas {len(_anteriores)}), na escala do total deste dia.")
+            if dia_h == hoje:
+                # Hoje: a pergunta de quem está na loja à tarde — "como fecha o dia?"
+                _meta_txt = ""
+                if (agg_fat["metas"] and colegio_selecionado == "Todos" and dias_tot
+                        and (hoje.year, hoje.month) == (ano_c, mes_c)):
+                    _meta_dia = agg_fat["metas"]["ouro"] * metas.peso_do_dia(hoje, calendarios_sel) / dias_tot
+                    _meta_txt = f" · meta 🥇 do dia {_brl_md(_meta_dia)}"
+                if _total_ref:
+                    st.caption(
+                        f"Hoje até as {_agora_ts:%H:%M}: **{_brl_md(_feito)}**. Em {_tipico_txt}, "
+                        f"até essa hora sai **{_frac_agora * 100:.0f}%** do dia → deve fechar perto "
+                        f"de **{_brl_md(_total_ref)}**{_meta_txt}. A linha cinza reparte essa "
+                        f"projeção como {_tipico_txt} (últimas {len(_anteriores)}).")
+                else:
+                    st.caption(f"Hoje até agora: **{_brl_md(_feito)}** — cedo demais para projetar "
+                               f"o dia{_meta_txt}.")
+            else:
+                st.caption(_ref_txt)
+
+    # ---- Visão geral: quando a loja vende ----
+    with col_h2:
+        visao_h = st.segmented_control(
+            "Visão por horário", ["Dia da semana × hora", "Vendedor × hora"],
+            default="Dia da semana × hora", key="daily_visao_hora",
+        ) or "Dia da semana × hora"
+        if visao_h == "Dia da semana × hora":
+            # Média por DIA com venda daquele dia da semana (não a soma): o
+            # período pode ter 3 sábados e 2 segundas, e a soma favoreceria o sábado.
+            _vend_hora = _vend_hora.assign(DiaSem=_vend_hora["Data"].dt.weekday)
+            _n_dias = _vend_hora.groupby("DiaSem")["Dia"].nunique()
+            _linhas = [d for d in range(7) if d in _n_dias.index]
+            _grp = _vend_hora.groupby(["DiaSem", "Hora"]).agg(
+                Valor=("Valor", "sum"), Pedidos=("ID_pedido", "nunique"))
+            z, cd = [], []
+            for d in _linhas:
+                _zl, _cl = [], []
+                for h in _horas:
+                    v = float(_grp["Valor"].get((d, h), 0.0)) if (d, h) in _grp.index else 0.0
+                    n = int(_grp["Pedidos"].get((d, h), 0)) if (d, h) in _grp.index else 0
+                    _zl.append(v / _n_dias[d])
+                    _cl.append([_num(n / _n_dias[d], 1), _brl(v / n) if n else "—", int(_n_dias[d])])
+                z.append(_zl)
+                cd.append(_cl)
+            fig_h = go.Figure(go.Heatmap(
+                z=z, x=_rot_h, y=[_DIAS_SEM[d] for d in _linhas], customdata=cd,
+                colorscale=ESCALA_CALOR, zmin=0, xgap=2, ygap=2,
+                colorbar=dict(title="R$ médio<br>por dia"),
+                hovertemplate=("<b>%{y}, %{x}</b><br>R$ %{z:,.0f} em média por dia<br>"
+                               "%{customdata[0]} pedidos/dia · ticket %{customdata[1]}<br>"
+                               "média de %{customdata[2]} dias<extra></extra>"),
+            ))
+            _pt(fig_h).update_layout(
+                height=340, yaxis=dict(title="", autorange="reversed"),
+                xaxis=dict(title="", type="category"), margin=dict(t=10, b=30, l=10, r=10),
+            )
+            st.plotly_chart(fig_h, width="stretch")
+            st.caption("Média por dia de venda de cada dia da semana no período. Para o perfil "
+                       "típico da loja, escolha **Últimos 90 dias** no Período.")
+        else:
+            # Vendedor × hora: quem carrega cada horário — escala e almoço.
+            _grp = _vend_hora.groupby(["Vendedor", "Hora"]).agg(
+                Valor=("Valor", "sum"), Pedidos=("ID_pedido", "nunique"))
+            _ordem_v = (_vend_hora.groupby("Vendedor")["Valor"].sum()
+                        .sort_values(ascending=False).index.tolist())
+            z = [[float(_grp["Valor"].get((v, h), 0.0)) if (v, h) in _grp.index else 0.0
+                  for h in _horas] for v in _ordem_v]
+            cd = [[int(_grp["Pedidos"].get((v, h), 0)) if (v, h) in _grp.index else 0
+                   for h in _horas] for v in _ordem_v]
+            fig_h = go.Figure(go.Heatmap(
+                z=z, x=_rot_h, y=_ordem_v, customdata=cd,
+                colorscale=ESCALA_CALOR, zmin=0, xgap=2, ygap=2,
+                colorbar=dict(title="R$ no<br>período"),
+                hovertemplate=("<b>%{y}</b>, %{x}<br>R$ %{z:,.0f} · %{customdata} pedidos"
+                               "<extra></extra>"),
+            ))
+            _pt(fig_h).update_layout(
+                height=max(340, 30 * len(_ordem_v) + 60), yaxis=dict(title="", autorange="reversed"),
+                xaxis=dict(title="", type="category"), margin=dict(t=10, b=30, l=10, r=10),
+            )
+            st.plotly_chart(fig_h, width="stretch")
+            st.caption("Total do período por vendedor e hora: mostra quem carrega cada horário "
+                       "(útil para escala e almoço).")
+
+    if _cobertura < 0.995:
+        st.caption(
+            f":material/info: Hora conhecida em **{_num(len(_vend_hora))}** de "
+            f"**{_num(len(df_vendas_periodo))}** vendas do período ({_cobertura * 100:.0f}%). "
+            "A hora vem do registro do pedido no espelho e existe desde mar/2026; pedidos de "
+            "recargas do espelho (jan/2026, parte de jul–ago/2026) ficam sem hora."
+        )
 
 # --- Rankings livres (detalhe secundário) ---
 with st.expander("Rankings no período (vendedor e colégio)", expanded=False,

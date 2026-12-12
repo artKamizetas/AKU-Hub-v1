@@ -11,7 +11,7 @@ vendedor e o caminho do mês fechado.
 import pandas as pd
 import pytest
 
-from etl.daily import processar_daily
+from etl.daily import hora_da_venda, processar_daily
 
 
 COMP = "2026-03"
@@ -194,3 +194,49 @@ def test_projecao_de_quem_entrou_no_meio_do_mes_usa_os_dias_trabalhados(dados_da
     assert v1["Meta Ouro"] + v2["Meta Ouro"] == pytest.approx(2000.0)
     assert v2["Run Rate"] == pytest.approx(v2["Vendido"])
     assert bool(v2["Cota Definida"]) is False
+
+
+# ---------------------------------------------------------------------
+# Hora da venda (Criado Em)
+# ---------------------------------------------------------------------
+
+def test_hora_da_venda_vale_no_mesmo_dia_e_fora_de_lote():
+    data = pd.Series(pd.to_datetime(["2026-03-10", "2026-03-10", "2026-03-10", "2026-03-11"]))
+    criado = pd.Series(pd.to_datetime([
+        "2026-03-10 10:15:03",   # venda normal
+        "2026-03-10 10:15:40",   # 2 no mesmo minuto: loja cheia, ainda é venda
+        "2026-03-11 15:00:00",   # criado em OUTRO dia: recarga
+        None,                    # sem created_at
+    ]))
+    h = hora_da_venda(data, criado)
+    assert h.iloc[0] == pd.Timestamp("2026-03-10 10:15:03")
+    assert h.iloc[1] == pd.Timestamp("2026-03-10 10:15:40")
+    assert pd.isna(h.iloc[2])
+    assert pd.isna(h.iloc[3])
+
+
+def test_hora_da_venda_descarta_lote_de_recarga_no_mesmo_dia():
+    """Recarga feita no mesmo dia da venda: cai no dia certo, mas a hora é a
+    da recarga — denuncia-se pelo lote no mesmo minuto."""
+    data = pd.Series(pd.to_datetime(["2026-01-05"] * 5 + ["2026-01-05"]))
+    criado = pd.Series(pd.to_datetime(["2026-01-05 17:02:10"] * 5 + ["2026-01-05 09:30:00"]))
+    h = hora_da_venda(data, criado)
+    assert h.iloc[:5].isna().all()
+    assert h.iloc[5] == pd.Timestamp("2026-01-05 09:30:00")
+
+
+def test_detalhado_traz_hora_venda(dados_daily, config_daily):
+    dados = dict(dados_daily)
+    ped = dados["pedidos"].copy()
+    ped["Criado Em"] = pd.Timestamp("2026-03-10 14:05:00")
+    ped.loc[ped["ID"] == "P1", "Criado Em"] = pd.Timestamp("2026-03-10 09:00:00")
+    dados["pedidos"] = ped
+    det, _, _ = processar_daily(dados, config_daily, competencia=COMP)
+    # P2..P4 compartilham o minuto 14:05 (3 pedidos < lote) — seguem valendo
+    assert det.loc[det["ID_pedido"] == "P1", "Hora Venda"].iloc[0].hour == 9
+    assert det.loc[det["ID_pedido"] == "P2", "Hora Venda"].iloc[0].hour == 14
+
+
+def test_detalhado_sem_criado_em_tem_hora_vazia(dados_daily, config_daily):
+    det, _, _ = processar_daily(dados_daily, config_daily, competencia=COMP)
+    assert det["Hora Venda"].isna().all()
