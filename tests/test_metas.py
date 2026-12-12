@@ -115,7 +115,7 @@ def test_classificar_nivel_sem_metas():
 def test_resumo_faturamento_projeta_run_rate_e_ritmo():
     metas_teste = {"prata": 100.0, "ouro": 200.0, "diamante": 300.0}
     # dia 10 de um mês de 30 dias, vendido 60 -> run rate = 60/10*30 = 180
-    r = metas.resumo_faturamento(vendido=60.0, metas=metas_teste, dia_atual=10, dias_no_mes=30)
+    r = metas.resumo_faturamento(vendido=60.0, metas=metas_teste, dias_decorridos=10, dias_totais=30)
     assert r["run_rate"] == 180.0
     assert r["nivel"] is None            # 60 < prata (100)
     assert r["nivel_projetado"] == "Prata"  # 180 >= prata, < ouro
@@ -126,7 +126,7 @@ def test_resumo_faturamento_projeta_run_rate_e_ritmo():
 
 def test_resumo_faturamento_mes_fechado_sem_dias_restantes():
     metas_teste = {"prata": 100.0, "ouro": 200.0, "diamante": 300.0}
-    r = metas.resumo_faturamento(vendido=50.0, metas=metas_teste, dia_atual=30, dias_no_mes=30)
+    r = metas.resumo_faturamento(vendido=50.0, metas=metas_teste, dias_decorridos=30, dias_totais=30)
     assert r["run_rate"] == 50.0
     assert r["ritmo_necessario"] is None  # mês fechado, não bateu, sem "dias restantes"
 
@@ -591,3 +591,71 @@ def test_replicar_nos_vazios_trata_nan_como_vazio():
         base[4][c] = float("nan")
     linhas, n = metas.replicar_nos_vazios(base)
     assert linhas[4]["fat_ouro"] == 100.0
+
+
+# ---------------------------------------------------------------------
+# Calendário de dias de loja
+# ---------------------------------------------------------------------
+from datetime import date
+import pytest
+
+
+def test_pascoa_e_feriados_moveis():
+    assert metas.pascoa(2026) == date(2026, 4, 5)
+    assert metas.pascoa(2027) == date(2027, 3, 28)
+    cal = metas.calendario_da_loja({}, "Natal")
+    assert not metas.loja_aberta(date(2026, 4, 3), cal)    # Sexta Santa
+    assert not metas.loja_aberta(date(2026, 2, 16), cal)   # Carnaval segunda
+    assert not metas.loja_aberta(date(2026, 2, 18), cal)   # Cinzas
+    assert metas.loja_aberta(date(2026, 2, 19), cal)
+
+
+def test_domingo_fecha_sabado_abre():
+    cal = metas.calendario_da_loja({}, "Natal")
+    assert not metas.loja_aberta(date(2026, 12, 13), cal)  # domingo
+    assert metas.loja_aberta(date(2026, 12, 12), cal)      # sábado = dia inteiro
+
+
+def test_feriado_municipal_so_fecha_a_loja_da_cidade():
+    natal = metas.calendario_da_loja({}, "Natal")
+    mossoro = metas.calendario_da_loja({}, "Mossoró")
+    dia = date(2026, 9, 30)                                # Liberdade de Mossoró (quarta)
+    assert metas.loja_aberta(dia, natal)
+    assert not metas.loja_aberta(dia, mossoro)
+    assert metas.peso_do_dia(dia, [natal, mossoro]) == 0.5
+
+
+def test_dezembro_2026_dias_de_loja():
+    """Dez/2026: 31 dias − 4 domingos − 24, 25 e 31 = 24 dias de loja.
+    No dia 10 (seg 7 a qui 10 + ter 1 a sáb 5) foram 9 decorridos."""
+    cal = metas.calendario_da_loja({}, "Natal")
+    dec, tot = metas.dias_de_loja_no_mes(2026, 12, 10, [cal])
+    assert (dec, tot) == (9, 24)
+
+
+def test_ritmo_necessario_usa_dias_de_loja():
+    """O bug de dez/2026: com dias de calendário a falta era dividida por 21
+    dias no dia 10; com dias de loja, por 15 — R$/dia 40% maior."""
+    cal = metas.calendario_da_loja({}, "Natal")
+    dec, tot = metas.dias_de_loja_no_mes(2026, 12, 10, [cal])
+    r = metas.resumo_faturamento(90.0, {"prata": 240.0, "ouro": 300.0, "diamante": 400.0}, dec, tot)
+    assert r["dias_restantes"] == 15
+    assert r["ritmo_necessario"] == pytest.approx(150.0 / 15)
+    assert r["run_rate"] == pytest.approx(90.0 / 9 * 24)
+
+
+def test_janela_do_vendedor_conta_so_dias_de_loja_dele():
+    cal = metas.calendario_da_loja({}, "Natal")
+    # Entrou no dia 14 (segunda): 14–19, 21–23, 26, 28–30 = 13 dias de loja
+    dec, tot = metas.dias_de_loja_no_mes(2026, 12, 10, [cal], inicio=14)
+    assert (dec, tot) == (0, 13)
+
+
+def test_calendario_do_config_sobrescreve_default():
+    config = {"daily": {"calendario": {
+        "dias_fechados_semana": [], "feriados_fixos": [], "feriados_moveis": [],
+        "datas_fechadas": ["2026-12-07"], "datas_abertas": ["2026-12-25"]}}}
+    cal = metas.calendario_da_loja(config, "Natal")
+    assert metas.loja_aberta(date(2026, 12, 13), cal)       # domingo liberado
+    assert not metas.loja_aberta(date(2026, 12, 7), cal)    # fechamento pontual
+    assert metas.loja_aberta(date(2026, 12, 25), cal)       # abertura pontual vence

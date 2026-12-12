@@ -4,7 +4,14 @@ Página: Dashboard Comercial (Daily) — Metas Escalonadas
 Dois regimes temporais, deliberadamente separados (antes se misturavam sem
 aviso, e a leitura saía errada):
   · COMPETÊNCIA (mês/ano) rege o bloco de metas — permite reabrir meses fechados
-  · PERÍODO rege a análise livre (histórico, status de pedidos, rankings)
+  · PERÍODO rege a análise do período (histórico diário, rankings). O padrão é
+    "Mês da competência" — trocar o mês das metas leva a análise junto.
+  · A fila de pedidos (em aberto / andamento / pronto) é a foto de AGORA:
+    não segue nenhum dos dois.
+
+Ritmo, projeção e média diária contam DIAS DE LOJA (sem domingo nem feriado;
+calendário em etl/metas.py). Dividir pelos dias de calendário prometia um
+R$/dia até 40% menor que o necessário (dez/2026).
 
 Metas Prata/Ouro/Diamante por loja em Faturamento e PA; meta do vendedor é
 rateada da loja. Regra em etl/metas.py, dados em etl/daily.py.
@@ -50,6 +57,13 @@ MESES_NOME = {
     1: "Janeiro", 2: "Fevereiro", 3: "Março", 4: "Abril", 5: "Maio", 6: "Junho",
     7: "Julho", 8: "Agosto", 9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro",
 }
+
+
+def _pt(fig):
+    """Separadores pt-BR nos números do Plotly (10.000 / 2,35). Os formatos
+    `,.0f` dos hovertemplates seguem iguais — o Plotly troca os símbolos."""
+    fig.update_layout(separators=",.")
+    return fig
 
 
 def _badge_nivel(nivel) -> str:
@@ -141,8 +155,41 @@ with st.container(border=True):
         )
         colegio_selecionado = st.selectbox(
             ":material/school: Colégio", ["Todos"] + colegios_disp, index=0, key="daily_colegio",
-            help="Filtra a análise livre e a quebra por colégio. As metas são sempre da loja inteira.",
+            help="Filtra a análise do período. Metas, ritmo, vendedores e o bloco Colégios "
+                 "são sempre da loja inteira — o colégio escolhido aparece destacado.",
         )
+
+    # Período da análise: no topo, junto dos outros filtros, e por padrão
+    # amarrado à competência (antes ficava no meio da página em "Este Mês" e
+    # não acompanhava a troca de competência).
+    _ano_c, _mes_c = int(competencia[:4]), int(competencia[5:7])
+    _ini_comp = date(_ano_c, _mes_c, 1)
+    _fim_comp = min(date(_ano_c, _mes_c, pd.Timestamp(_ano_c, _mes_c, 1).days_in_month), hoje)
+    PERIODOS = {
+        "Mês da competência": (_ini_comp, _fim_comp),
+        "Esta semana": (hoje - timedelta(days=hoje.weekday()), hoje),
+        "Últimos 30 dias": (hoje - timedelta(days=30), hoje),
+        "Últimos 90 dias": (hoje - timedelta(days=90), hoje),
+        "Personalizado": None,
+    }
+    col_p1, col_p2, col_p3 = st.columns([1.2, 1.4, 1])
+    with col_p1:
+        periodo_nome = st.selectbox(
+            ":material/date_range: Período (análise)", list(PERIODOS.keys()), index=0,
+            key="daily_periodo",
+            help="Rege o histórico diário e os rankings. Metas seguem a competência.",
+        )
+    if periodo_nome == "Personalizado":
+        with col_p2:
+            data_inicio, data_fim = _ini_comp, _fim_comp
+            _intervalo = st.date_input("De / até", value=(_ini_comp, _fim_comp),
+                                       format="DD/MM/YYYY", key="daily_intervalo")
+            if isinstance(_intervalo, (tuple, list)) and len(_intervalo) == 2:
+                data_inicio, data_fim = _intervalo
+    else:
+        data_inicio, data_fim = PERIODOS[periodo_nome]
+        with col_p2:
+            st.caption(f"**De** {data_inicio:%d/%m/%Y} **até** {data_fim:%d/%m/%Y}")
 
 if not lojas_selecionadas:
     st.warning("Selecione pelo menos 1 loja para ver os dados.")
@@ -196,7 +243,13 @@ dias_no_mes = pd.Timestamp(ano_c, mes_c, 1).days_in_month
 eh_mes_corrente = (ano_c, mes_c) == (hoje.year, hoje.month)
 dia_atual = hoje.day if eh_mes_corrente else dias_no_mes
 
-resumo_fat = metas.resumo_faturamento(agg_fat["vendido"], agg_fat["metas"], dia_atual, dias_no_mes)
+# Dias de LOJA (sem domingo/feriado) das lojas selecionadas: feriado municipal
+# de uma loja vale meio dia quando as duas estão na tela.
+calendarios_sel = [metas.calendario_da_loja(config, l) for l in lojas_selecionadas]
+pesos_mes = metas.pesos_do_mes(ano_c, mes_c, calendarios_sel)
+dias_dec, dias_tot = metas.dias_de_loja_no_mes(ano_c, mes_c, dia_atual, calendarios_sel)
+
+resumo_fat = metas.resumo_faturamento(agg_fat["vendido"], agg_fat["metas"], dias_dec, dias_tot)
 resumo_pa = metas.resumo_pa(agg_pa["pecas"], agg_pa["pedidos"], agg_pa["metas"])
 
 label_lojas = " + ".join(lojas_selecionadas) if len(lojas_selecionadas) <= 2 else f"{len(lojas_selecionadas)} lojas"
@@ -237,7 +290,7 @@ with k3:
     if resumo_fat["proximo_nivel"]:
         ritmo = resumo_fat["ritmo_necessario"]
         st.metric(f":material/target: Falta p/ {resumo_fat['proximo_nivel']}", _brl(resumo_fat["falta"]),
-                  delta=(f"{_brl(ritmo)}/dia nos {dias_no_mes - dia_atual} dias restantes"
+                  delta=(f"{_brl(ritmo)}/dia nos {_num(resumo_fat['dias_restantes'], 0)} dias de loja restantes"
                          if ritmo else "sem dias restantes"),
                   delta_color="off")
     else:
@@ -247,7 +300,9 @@ with k3:
 with k4:
     st.metric(":material/query_stats: Projeção do mês", _brl(resumo_fat["run_rate"]),
               delta=f"fecharia em {_badge_nivel(resumo_fat['nivel_projetado'])}",
-              delta_color="off")
+              delta_color="off",
+              help=f"Média por dia de loja ({_num(dias_dec, 0)} decorridos, contando hoje) × "
+                   f"{_num(dias_tot, 0)} dias de loja do mês. Domingo e feriado não contam.")
 
 
 def _bullet(fig, rotulo, valor, metas_d, indice, total, formato="brl"):
@@ -305,7 +360,7 @@ with col_b1:
     if len(fig_fat.data) == 0:
         st.info("Sem meta de faturamento cadastrada para o período.")
     else:
-        fig_fat.update_layout(height=90 * n_fat + 30, margin=dict(t=25, b=20, l=10, r=20))
+        _pt(fig_fat).update_layout(height=90 * n_fat + 30, margin=dict(t=25, b=20, l=10, r=20))
         st.plotly_chart(fig_fat, width="stretch")
         st.caption("Faixas = 🥈 Prata · 🥇 Ouro · 💎 Diamante (mais escuro = mais alto). "
                    "Barra azul = realizado · traço dourado = próximo nível.")
@@ -321,7 +376,7 @@ with col_b2:
     if len(fig_pa.data) == 0:
         st.info("Sem meta de PA cadastrada para o período.")
     else:
-        fig_pa.update_layout(height=90 * n_pa + 30, margin=dict(t=25, b=20, l=10, r=20))
+        _pt(fig_pa).update_layout(height=90 * n_pa + 30, margin=dict(t=25, b=20, l=10, r=20))
         st.plotly_chart(fig_pa, width="stretch")
         st.caption("PA agregado é Σpeças ÷ Σpedidos (média ponderada), não a média dos PAs das lojas.")
 
@@ -347,7 +402,13 @@ if agg_fat["metas"] and len(vendas_comp) > 0:
     acumulado_plot = acumulado.loc[dias_plot]
 
     fig_ritmo = go.Figure()
-    # Metas acumuladas lineares — referência, com rótulo direto (não só cor)
+    # Meta acumulada por DIA DE LOJA: fica plana no domingo/feriado (antes era
+    # uma reta, que cobrava venda de dia fechado).
+    _acum_pesos, _soma = [], 0.0
+    for _p in pesos_mes:
+        _soma += _p
+        _acum_pesos.append(_soma)
+    _tot_pesos = _soma or 1.0
     for nome, chave, cor_dash in (
         ("💎 Diamante", "diamante", "rgba(148,163,184,0.95)"),
         ("🥇 Ouro", "ouro", "rgba(148,163,184,0.75)"),
@@ -358,7 +419,7 @@ if agg_fat["metas"] and len(vendas_comp) > 0:
             continue
         fig_ritmo.add_trace(go.Scatter(
             x=list(range(1, dias_no_mes + 1)),
-            y=[alvo * dia / dias_no_mes for dia in range(1, dias_no_mes + 1)],
+            y=[alvo * _acum_pesos[dia - 1] / _tot_pesos for dia in range(1, dias_no_mes + 1)],
             name=nome, mode="lines",
             line=dict(color=cor_dash, width=2, dash="dash"),
             hovertemplate=f"{nome} até o dia %{{x}}<br>R$ %{{y:,.0f}}<extra></extra>",
@@ -370,7 +431,7 @@ if agg_fat["metas"] and len(vendas_comp) > 0:
         fill="tozeroy", fillcolor="rgba(25, 118, 210, 0.12)",
         hovertemplate="Dia %{x}<br>Acumulado: R$ %{y:,.0f}<extra></extra>",
     ))
-    fig_ritmo.update_layout(
+    _pt(fig_ritmo).update_layout(
         height=320, hovermode="x unified",
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5),
         xaxis=dict(title="Dia do mês", dtick=2),
@@ -379,8 +440,8 @@ if agg_fat["metas"] and len(vendas_comp) > 0:
     )
     st.plotly_chart(fig_ritmo, width="stretch")
     st.caption(
-        "As linhas tracejadas são o ritmo constante necessário para cada nível. "
-        "Acima da linha = no ritmo daquele nível."
+        "As linhas tracejadas são o ritmo necessário para cada nível, distribuído pelos "
+        "dias de loja (ficam planas no domingo e no feriado). Acima da linha = no ritmo daquele nível."
     )
 elif not agg_fat["metas"]:
     st.info("Cadastre as metas do mês para ver a curva de ritmo.")
@@ -417,7 +478,11 @@ with st.expander(f"Detalhe por loja — {rotulo_comp}", expanded=False,
 # -----------------------------------------------------------------
 with st.expander("Histórico de atingimento (12 meses)", expanded=False,
                  icon=":material/calendar_month:"):
-    _vendas_hist = df_loja[df_loja["id_situacao"].isin(situacoes_venda)]
+    # Loja INTEIRA, de propósito: a meta é da loja. Com o filtro de colégio,
+    # o realizado de um colégio contra a meta da loja punha todo mês abaixo do Prata.
+    _vendas_hist = df_loja_base[df_loja_base["id_situacao"].isin(situacoes_venda)]
+    if colegio_selecionado != "Todos":
+        st.caption(":material/info: Mostra a loja inteira — a meta não é por colégio.")
     _realizado_hist = {}
     if len(_vendas_hist) > 0:
         _h = _vendas_hist.copy()
@@ -478,7 +543,7 @@ with st.expander("Histórico de atingimento (12 meses)", expanded=False,
                 connectgaps=False,
                 hovertemplate=f"{_n.capitalize()}: R$ %{{y:,.0f}}<extra></extra>",
             ))
-        _fig_h.update_layout(
+        _pt(_fig_h).update_layout(
             height=300, margin=dict(t=30, b=30, l=10, r=10),
             hovermode="x unified", yaxis_title="Faturamento (R$)",
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5),
@@ -499,9 +564,14 @@ with st.expander("Histórico de atingimento (12 meses)", expanded=False,
 st.subheader(f":material/person: Vendedores — {rotulo_comp}")
 
 vend_sel = df_metas_vendedor[df_metas_vendedor["Loja"].isin(lojas_selecionadas)].copy()
-sem_atribuicao = df_metas_vendedor[
-    (df_metas_vendedor["Loja"] == "Sem atribuição") & (df_metas_vendedor["Vendido"] > 0)
-]
+# Sem atribuição: o realizado vem das vendas NAS lojas selecionadas (o
+# df_metas_vendedor soma todas as lojas e o aviso ignorava o filtro de loja).
+_ids_sem = set(df_metas_vendedor.loc[df_metas_vendedor["Loja"] == "Sem atribuição", "VendedorID"])
+sem_atribuicao = (
+    vendas_comp[vendas_comp["VendedorID"].isin(_ids_sem)]
+    .groupby("Vendedor")["Valor"].sum()
+)
+sem_atribuicao = sem_atribuicao[sem_atribuicao > 0]
 
 if len(vend_sel) == 0:
     st.info(
@@ -515,17 +585,26 @@ else:
     )
     vend_sel["Nível"] = vend_sel["Nivel"].map(lambda v: _badge_nivel(v))
     vend_sel["PA Nível"] = vend_sel["PA Nivel"].map(lambda v: _badge_nivel(v))
-    vend_sel = vend_sel.sort_values("Vendido", ascending=False)
+    vend_sel["Projetado"] = vend_sel["Nivel Projetado"].map(lambda v: _badge_nivel(v))
+    # Ordem pelo % da meta, não pelo vendido: as cotas são diferentes, e o
+    # vendido favorecia quem tem a cota maior.
+    vend_sel = vend_sel.sort_values(["% da Meta", "Vendido"], ascending=False, na_position="last")
 
-    # Ordem de leitura: quem é → como está na meta → os números que explicam.
+    # Ordem de leitura: quem é → como está na meta → o que precisa fazer → os números que explicam.
     exibir(
-        vend_sel[["Vendedor", "Loja", "Nível", "% da Meta", "Falta Proximo",
-                  "Vendido", "Meta Ouro", "PA", "PA Meta Ouro", "PA Nível",
+        vend_sel[["Vendedor", "Loja", "Nível", "% da Meta", "Falta Proximo", "Ritmo Necessario",
+                  "Run Rate", "Projetado", "Vendido", "Meta Ouro", "PA", "PA Meta Ouro", "PA Nível",
                   "Pecas", "Pedidos", "Ticket Medio"]],
         PLACAR,
         {
             "% da Meta": col_progresso("% da meta Ouro", maximo=120),
             "Falta Proximo": col_moeda("Falta p/ próximo"),
+            "Ritmo Necessario": col_moeda(
+                "Por dia", ajuda="Quanto precisa vender por dia de loja, até o fim da janela "
+                                 "dele no mês, para chegar ao próximo nível."),
+            "Run Rate": col_moeda(
+                "Projeção", ajuda="Média por dia de loja trabalhado × dias de loja da janela dele."),
+            "Projetado": col_texto("Fecharia em"),
             "Vendido": col_moeda("Vendido"),
             "Meta Ouro": col_moeda(
                 "Meta 🥇 Ouro", ajuda="Cota do vendedor × meta da loja (cota pelo peso do nível)."),
@@ -549,7 +628,7 @@ else:
 if len(sem_atribuicao) > 0:
     st.caption(
         f":orange[:material/warning:] **{len(sem_atribuicao)}** vendedor(es) venderam em {rotulo_comp} sem atribuição de loja "
-        f"({_brl(sem_atribuicao['Vendido'].sum())}) — não entram em nenhuma meta. "
+        f"({_brl(sem_atribuicao.sum())}: {', '.join(sem_atribuicao.index)}) — não entram em nenhuma meta. "
         "Atribua em *Configurações → Comercial → Vendedores por loja*."
     )
 
@@ -571,13 +650,18 @@ if len(vendas_comp) > 0:
 
     col_g, col_t = st.columns([1, 1])
     with col_g:
-        top = por_colegio.head(10).sort_values("Valor")
+        top = por_colegio.head(10)
+        if colegio_selecionado != "Todos" and colegio_selecionado not in set(top["Colegio"]):
+            top = pd.concat([top, por_colegio[por_colegio["Colegio"] == colegio_selecionado]])
+        top = top.sort_values("Valor")
+        _destacar = colegio_selecionado != "Todos"
         fig_col = go.Figure(go.Bar(
             x=top["Valor"], y=top["Colegio"], orientation="h",
-            marker_color=COR_REALIZADO,
+            marker_color=[COR_REALIZADO if (not _destacar or c == colegio_selecionado)
+                          else "rgba(25, 118, 210, 0.30)" for c in top["Colegio"]],
             hovertemplate="<b>%{y}</b><br>R$ %{x:,.0f}<extra></extra>",
         ))
-        fig_col.update_layout(
+        _pt(fig_col).update_layout(
             height=max(260, 32 * len(top)),
             xaxis=dict(title="Faturamento (R$)"),
             yaxis=dict(title=""),
@@ -606,41 +690,8 @@ else:
 # BLOCO 4 — ANÁLISE LIVRE (período)
 # =================================================================
 st.divider()
-st.subheader(":material/bar_chart: Análise livre")
-st.caption("Este bloco segue o **período** abaixo — independente da competência das metas acima.")
-
-primeiro_dia_mes = hoje.replace(day=1)
-if hoje.month == 1:
-    primeiro_mes_passado = date(hoje.year - 1, 12, 1)
-else:
-    primeiro_mes_passado = date(hoje.year, hoje.month - 1, 1)
-ultimo_mes_passado = primeiro_dia_mes - timedelta(days=1)
-inicio_semana = hoje - timedelta(days=hoje.weekday())
-
-PERIODOS = {
-    "Este Mês": (primeiro_dia_mes, hoje),
-    "Esta Semana": (inicio_semana, hoje),
-    "Mês Passado": (primeiro_mes_passado, ultimo_mes_passado),
-    "Últimos 30 dias": (hoje - timedelta(days=30), hoje),
-    "Últimos 90 dias": (hoje - timedelta(days=90), hoje),
-    "Personalizado": None,
-}
-
-col_p1, col_p2, col_p3 = st.columns([2, 1, 1])
-with col_p1:
-    periodo_nome = st.selectbox("Período", list(PERIODOS.keys()), index=0, key="daily_periodo")
-
-if periodo_nome == "Personalizado":
-    with col_p2:
-        data_inicio = st.date_input("Início", value=primeiro_dia_mes, key="daily_dt_ini")
-    with col_p3:
-        data_fim = st.date_input("Fim", value=hoje, key="daily_dt_fim")
-else:
-    data_inicio, data_fim = PERIODOS[periodo_nome]
-    with col_p2:
-        st.caption(f"**De:** {data_inicio.strftime('%d/%m/%Y')}")
-    with col_p3:
-        st.caption(f"**Até:** {data_fim.strftime('%d/%m/%Y')}")
+st.subheader(f":material/bar_chart: Análise do período — {data_inicio:%d/%m} a {data_fim:%d/%m/%Y}")
+st.caption("Este bloco segue o **período** escolhido nos filtros do topo (e o filtro de colégio).")
 
 dt_inicio = pd.Timestamp(data_inicio)
 dt_fim = pd.Timestamp(data_fim) + pd.Timedelta(hours=23, minutes=59, seconds=59)
@@ -648,17 +699,31 @@ dt_fim = pd.Timestamp(data_fim) + pd.Timedelta(hours=23, minutes=59, seconds=59)
 df_periodo = df_loja[(df_loja["Data"] >= dt_inicio) & (df_loja["Data"] <= dt_fim)]
 df_vendas_periodo = df_periodo[df_periodo["id_situacao"].isin(situacoes_venda)]
 
-# --- Cards de status de pedido ---
+# --- Fila de pedidos: foto de AGORA (não segue o período) ---
+# Pedido em aberto desde o mês passado sumia quando o período era "Este mês".
+# A idade é a informação: pedido parado há mais de 30 dias é cliente esquecido.
 status_ids = config["daily"]["status_ids"]
+_limite_velho = pd.Timestamp(hoje) - pd.Timedelta(days=30)
+
+
+def _fila(chave, rotulo, icone):
+    _f = df_loja[df_loja["id_situacao"] == status_ids[chave]]
+    _velhos = int((_f["Data"] < _limite_velho).sum())
+    st.metric(f"{icone} {rotulo}", len(_f),
+              delta=(f"{_velhos} há mais de 30 dias" if _velhos else "nenhum parado"),
+              delta_color="red" if _velhos else "off", delta_arrow="off",
+              help="Fila de agora, de qualquer data — não segue o período.")
+
+
 s1, s2, s3, s4 = st.columns(4)
 with s1:
-    st.metric(":material/assignment: Em Aberto", len(df_periodo[df_periodo["id_situacao"] == status_ids["em_aberto"]]))
+    _fila("em_aberto", "Em aberto", ":material/assignment:")
 with s2:
-    st.metric(":material/hourglass_top: Em Andamento", len(df_periodo[df_periodo["id_situacao"] == status_ids["em_andamento"]]))
+    _fila("em_andamento", "Em andamento", ":material/hourglass_top:")
 with s3:
-    st.metric(":material/inventory_2: Pronto p/ Retirada", len(df_periodo[df_periodo["id_situacao"] == status_ids["pronto_retirada"]]))
+    _fila("pronto_retirada", "Pronto p/ retirada", ":material/inventory_2:")
 with s4:
-    st.metric(":material/check_circle: Atendidos", len(df_vendas_periodo))
+    st.metric(":material/check_circle: Atendidos no período", len(df_vendas_periodo))
 
 # --- Histórico diário ---
 st.markdown(f"**Histórico de vendas — {data_inicio.strftime('%d/%m')} a {data_fim.strftime('%d/%m/%Y')}**")
@@ -678,7 +743,15 @@ if len(df_vendas_periodo) > 0:
         .reset_index()
     )
     diario.columns = ["Data", "Valor", "Pecas"]
-    todos_dias = pd.DataFrame({"Data": pd.date_range(data_inicio, data_fim, freq="D").date})
+    # Só DIAS DE LOJA no eixo e na média: o domingo entrava como zero e puxava
+    # a média para baixo (~10% no print de 01–10/12/2026). Dia de loja sem
+    # venda continua entrando como zero — esse é real.
+    # Dia marcado como fechado que teve venda (abriu excepcionalmente) entra também.
+    _dias_loja = {
+        d.date() for d in pd.date_range(data_inicio, data_fim, freq="D")
+        if metas.peso_do_dia(d.date(), calendarios_sel) > 0
+    } | set(diario["Data"])
+    todos_dias = pd.DataFrame({"Data": sorted(_dias_loja)})
     diario = todos_dias.merge(diario, on="Data", how="left").fillna(0).sort_values("Data")
 
     if metrica == "Faturamento":
@@ -686,17 +759,22 @@ if len(df_vendas_periodo) > 0:
     else:
         col_y, titulo_y, fmt = "Pecas", "Peças vendidas", "%{y:,.0f} peças"
 
+    # Eixo por CATEGORIA (dd/mm): num eixo de datas o domingo tirado da série
+    # ainda deixaria o buraco. Rótulo em pt-BR — o eixo de data do Plotly saía "Dec 1".
+    _dias_sem = ("seg", "ter", "qua", "qui", "sex", "sáb", "dom")
     fig = go.Figure(go.Bar(
-        x=diario["Data"], y=diario[col_y],
+        x=[f"{d:%d/%m}" for d in diario["Data"]], y=diario[col_y],
+        customdata=[_dias_sem[d.weekday()] for d in diario["Data"]],
         marker_color=COR_REALIZADO,
-        hovertemplate="<b>%{x|%d/%m}</b><br>" + fmt + "<extra></extra>",
+        hovertemplate="<b>%{customdata} %{x}</b><br>" + fmt + "<extra></extra>",
     ))
     media = diario[col_y].mean()
     fig.add_hline(y=media, line=dict(color=CINZA_REF, width=2, dash="dash"),
-                  annotation_text=f"média {_num(media, 0) if metrica != 'Faturamento' else _brl(media)}",
+                  annotation_text=(f"média por dia de loja "
+                                   f"{_num(media, 0) if metrica != 'Faturamento' else _brl(media)}"),
                   annotation_position="top left")
-    fig.update_layout(
-        height=340, yaxis=dict(title=titulo_y), xaxis=dict(title=""),
+    _pt(fig).update_layout(
+        height=340, yaxis=dict(title=titulo_y), xaxis=dict(title="", type="category"),
         margin=dict(t=30, b=40), showlegend=False,
     )
     st.plotly_chart(fig, width="stretch")

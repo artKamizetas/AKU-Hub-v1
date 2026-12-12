@@ -80,7 +80,7 @@ docs/sql/                   # DDL versionada do schema `app` (aplicar com `pytho
 5. **Nunca** leia tabelas Supabase diretamente nas páginas — sempre passe pelo `loader.py()`
 
 ## DataFrames disponíveis após `carregar_dados()`
-- `dados["pedidos"]` — Pedidos (Loja ID, Data, Total Venda, id_situacao)
+- `dados["pedidos"]` — Pedidos (Loja ID, Data, Total Venda, id_situacao; `Criado Em` = hora local da criação no espelho — hora da venda desde mar/2026, só confiável quando cai no mesmo dia de `Data`)
 - `dados["itens"]` — Itens dos pedidos (ID_pedido, ID_produto, Quantidade)
 - `dados["produtos"]` — Produtos ATIVOS (situacao == "A")
 - `dados["estoque"]` — Saldo físico por depósito (ID_deposito, ID_produto, saldoFisico)
@@ -173,6 +173,19 @@ Meta comercial em **três níveis** (Prata < Ouro < Diamante) por **loja × mês
   ritmo do vendedor usam a janela de dias dele.
 - **PA não é aditivo**: agregar é `Σpeças / Σpedidos` (média ponderada), nunca a média
   dos PAs; e PA não tem run rate — o PA parcial do mês já é a projeção.
+- **Ritmo e projeção contam DIAS DE LOJA** (dez/2026): `metas.calendario_da_loja` /
+  `dias_de_loja_no_mes` — domingo e feriados fechados (municipal só na loja da
+  cidade; com várias lojas na tela vale fração do dia), sobrescrevível por
+  `daily.calendario`. `resumo_faturamento(vendido, metas, dias_decorridos,
+  dias_totais)` recebe dias de loja — **nunca** passe dias de calendário (prometia
+  R$/dia 40% menor). Hoje conta como decorrido. Média do histórico diário e retas do
+  *Ritmo do mês* usam o mesmo calendário. Vendedor que vende em outra loja: a venda
+  conta para a meta PESSOAL dele ("venda é venda").
+- **Filtros do Daily:** Competência rege metas/ritmo/vendedores/colégios; Período
+  (topo, padrão "Mês da competência") rege a análise do período; o Colégio só
+  recorta a análise do período (metas e histórico de atingimento são sempre da loja
+  inteira; o bloco Colégios destaca o escolhido). A fila Em aberto/Andamento/Pronto
+  é a foto de agora — não segue período.
 - **Persistência em `app.parametros`** (`daily.metas_mensais` + `daily.vendedores_loja`
   + `daily.niveis_vendedor`), todos em `CHAVES_PARAMETROS["daily"]` **e** em `CAMINHOS_SUBSTITUICAO` — sem a
   substituição, um mês/vendedor apagado na UI ressuscitaria do yaml no `deep_merge`.

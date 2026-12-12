@@ -16,9 +16,13 @@ Colégio não tem meta cadastrada — é só recorte do realizado (feito em dail
 Uso:
     from etl import metas
     m = metas.metas_da_loja(config, "Natal", "2026-08")
+    cal = metas.calendario_da_loja(config, "Natal")
+    dec, tot = metas.dias_de_loja_no_mes(2026, 8, 12, [cal])
     resumo = metas.resumo_faturamento(vendido=42000, metas=m["faturamento"],
-                                       dia_atual=12, dias_no_mes=31)
+                                       dias_decorridos=dec, dias_totais=tot)
 """
+
+from datetime import date, timedelta
 
 NIVEIS = ("prata", "ouro", "diamante")
 NOMES_NIVEL = {"prata": "Prata", "ouro": "Ouro", "diamante": "Diamante"}
@@ -357,34 +361,155 @@ def classificar_nivel(realizado: float, metas: dict) -> dict:
 
 
 # ---------------------------------------------------------------------
+# Calendário de dias de loja (ritmo e projeção)
+# ---------------------------------------------------------------------
+# Defaults conferidos contra as vendas de 2025-26 (zero venda em todos estes
+# dias). Sobrescrevíveis por config["daily"]["calendario"] — mesmas chaves.
+# Sábado conta como dia inteiro (a loja passa a abrir o dia todo em dez/2026).
+DIAS_FECHADOS_SEMANA_PADRAO = [6]          # 0=segunda … 6=domingo
+FERIADOS_FIXOS_PADRAO = [                  # "MM-DD", todas as lojas
+    "01-01", "04-21", "05-01", "09-07", "10-03", "10-12",
+    "11-02", "11-15", "11-20", "12-24", "12-25", "12-31",
+]
+FERIADOS_MOVEIS_PADRAO = ["carnaval_segunda", "carnaval_terca", "cinzas",
+                          "sexta_santa", "corpus_christi"]
+FERIADOS_LOJA_PADRAO = {                   # municipais: só a loja da cidade
+    "Natal": ["11-21"],                    # N. Sra. da Apresentação
+    "Mossoró": ["09-30", "12-13"],         # Liberdade de Mossoró · Santa Luzia
+}
+_DESLOCAMENTO_PASCOA = {"carnaval_segunda": -48, "carnaval_terca": -47,
+                        "cinzas": -46, "sexta_santa": -2, "corpus_christi": 60}
+
+
+def pascoa(ano: int) -> date:
+    """Domingo de Páscoa (algoritmo gregoriano anônimo / Meeus)."""
+    a, b, c = ano % 19, ano // 100, ano % 100
+    d, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    mes = (h + l - 7 * m + 114) // 31
+    dia = (h + l - 7 * m + 114) % 31 + 1
+    return date(ano, mes, dia)
+
+
+def calendario_da_loja(config: dict, loja: str) -> dict:
+    """
+    Calendário resolvido da loja: defaults do código ← config["daily"]["calendario"].
+
+    Chaves aceitas no config (todas opcionais; presente = substitui o default):
+      dias_fechados_semana: [6]          · feriados_fixos: ["MM-DD", …]
+      feriados_moveis: ["sexta_santa", …] · feriados_loja: {loja: ["MM-DD"]}
+      datas_fechadas: ["AAAA-MM-DD"]     · datas_abertas: ["AAAA-MM-DD"]
+    `datas_abertas` vence tudo (abriu num feriado); `datas_fechadas` fecha um
+    dia pontual (inventário, reforma).
+    """
+    cal = ((config or {}).get("daily") or {}).get("calendario") or {}
+
+    def _ler(chave, padrao):
+        v = cal.get(chave)
+        return padrao if v is None else v
+
+    feriados_loja = _ler("feriados_loja", FERIADOS_LOJA_PADRAO) or {}
+    return {
+        "fechados_semana": {int(d) for d in _ler("dias_fechados_semana", DIAS_FECHADOS_SEMANA_PADRAO)},
+        "fixos": set(_ler("feriados_fixos", FERIADOS_FIXOS_PADRAO))
+                 | set(feriados_loja.get(loja) or []),
+        "moveis": set(_ler("feriados_moveis", FERIADOS_MOVEIS_PADRAO)),
+        "fechadas": set(_ler("datas_fechadas", [])),
+        "abertas": set(_ler("datas_abertas", [])),
+    }
+
+
+def loja_aberta(dia: date, calendario: dict) -> bool:
+    """A loja abre neste dia? Exceção pontual > feriado > dia da semana."""
+    iso = dia.isoformat()
+    if iso in calendario["abertas"]:
+        return True
+    if iso in calendario["fechadas"]:
+        return False
+    if dia.weekday() in calendario["fechados_semana"]:
+        return False
+    if dia.strftime("%m-%d") in calendario["fixos"]:
+        return False
+    if calendario["moveis"]:
+        p = pascoa(dia.year)
+        for nome in calendario["moveis"]:
+            desloc = _DESLOCAMENTO_PASCOA.get(nome)
+            if desloc is not None and dia == p + timedelta(days=desloc):
+                return False
+    return True
+
+
+def peso_do_dia(dia: date, calendarios: list) -> float:
+    """Fração das lojas abertas no dia (1 loja → 0 ou 1). Lista vazia = 1."""
+    if not calendarios:
+        return 1.0
+    return sum(1 for c in calendarios if loja_aberta(dia, c)) / len(calendarios)
+
+
+def pesos_do_mes(ano: int, mes: int, calendarios: list) -> list:
+    """[peso do dia 1, …, peso do último dia]."""
+    n = dias_do_mes(chave_competencia(ano, mes))
+    return [peso_do_dia(date(ano, mes, d), calendarios) for d in range(1, n + 1)]
+
+
+def dias_de_loja_no_mes(ano: int, mes: int, dia_atual: int, calendarios: list,
+                        inicio: int = 1, fim: int = None) -> tuple:
+    """
+    (dias de loja decorridos, dias de loja da janela) — o par que
+    `resumo_faturamento` espera. `dia_atual` conta como decorrido; mês fechado
+    = passe o último dia. `inicio`/`fim` recortam a janela do vendedor.
+    """
+    pesos = pesos_do_mes(ano, mes, calendarios)
+    fim = len(pesos) if fim is None else min(int(fim), len(pesos))
+    inicio = max(int(inicio), 1)
+    totais = sum(pesos[inicio - 1:fim])
+    decorridos = sum(pesos[inicio - 1:min(int(dia_atual), fim)]) if dia_atual >= inicio else 0.0
+    return decorridos, totais
+
+
+# ---------------------------------------------------------------------
 # Resumos (classificação + projeção)
 # ---------------------------------------------------------------------
 
-def resumo_faturamento(vendido: float, metas: dict, dia_atual: int, dias_no_mes: int) -> dict:
+def resumo_faturamento(vendido: float, metas: dict, dias_decorridos: float,
+                       dias_totais: float) -> dict:
     """
     classificar_nivel(vendido, metas) + run_rate (projeção linear),
     nivel_projetado e ritmo_necessario (falta / dias restantes — o número
     acionável: "precisa vender R$X/dia para bater o próximo nível").
+
+    Os dias são DIAS DE LOJA (`dias_de_loja_no_mes`), não de calendário: a
+    loja não abre domingo nem feriado, e dividir a falta pelos dias de
+    calendário prometia um R$/dia ~20% menor que o necessário (dez/2026). Podem
+    ser fracionários — com várias lojas, o feriado municipal de uma vale meio
+    dia. Hoje conta como decorrido (conservador: o R$/dia não conta com o que
+    ainda vai entrar hoje; a projeção não infla de manhã).
     """
     base = classificar_nivel(vendido, metas)
-    dia_atual = int(dia_atual or 0)
-    dias_no_mes = int(dias_no_mes or 0)
+    dias_decorridos = float(dias_decorridos or 0)
+    dias_totais = float(dias_totais or 0)
 
-    run_rate = (vendido / dia_atual * dias_no_mes) if dia_atual > 0 else 0.0
+    run_rate = (vendido / dias_decorridos * dias_totais) if dias_decorridos > 0 else 0.0
     nivel_projetado = classificar_nivel(run_rate, metas)["nivel"] if metas else None
 
-    dias_restantes = max(dias_no_mes - dia_atual, 0)
+    dias_restantes = max(dias_totais - dias_decorridos, 0.0)
     if base["falta"] is None:
         ritmo_necessario = None
     elif base["falta"] <= 0:
         ritmo_necessario = 0.0
-    elif dias_restantes > 0:
+    elif dias_restantes > 1e-9:
         ritmo_necessario = base["falta"] / dias_restantes
     else:
         ritmo_necessario = None   # mês acabou sem bater — não há "por dia" que resolva
 
     return {**base, "vendido": float(vendido or 0), "run_rate": run_rate,
-            "nivel_projetado": nivel_projetado, "ritmo_necessario": ritmo_necessario}
+            "nivel_projetado": nivel_projetado, "ritmo_necessario": ritmo_necessario,
+            "dias_restantes": dias_restantes}
 
 
 def resumo_pa(pecas: float, pedidos: float, metas: dict) -> dict:

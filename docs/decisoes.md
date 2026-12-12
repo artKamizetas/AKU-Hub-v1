@@ -9,6 +9,56 @@ Records). Adicione no topo as mais recentes.
 
 ---
 
+## 2026-12 · Daily: ritmo por dia de loja, filtros coerentes e hora da venda no loader
+Revisão da tela do Daily (Fase 1 de 4). **Bug de cálculo no uso principal:** o
+"R$/dia nos dias restantes", a projeção e as retas do *Ritmo do mês* contavam dias
+de CALENDÁRIO, mas a loja não abre domingo nem feriado (zero venda em 13 meses). Em
+10/12/2026 a falta era dividida por 21 dias; dias de loja eram 15 — o R$/dia saía
+**40% menor** que o necessário. **Correção:** calendário puro em `etl/metas.py`
+(`calendario_da_loja`, `loja_aberta`, `dias_de_loja_no_mes`): domingo fechado,
+feriados nacionais + 03/10 (RN) + Carnaval/Cinzas/Sexta Santa/Corpus Christi
+(Páscoa calculada) + 24 e 31/12, e municipais SÓ na loja da cidade (Natal 21/11;
+Mossoró 30/09 e 13/12). Todos conferidos contra as vendas de 2025-26. Com duas
+lojas na tela, o feriado municipal vale meio dia. Sobrescrevível por
+`daily.calendario` (`datas_abertas`/`datas_fechadas` para exceções pontuais), sem
+tela por enquanto. **Decisões do Diogo:** sábado conta como dia inteiro (a loja
+passa a abrir o dia todo a partir de 15/12/2026); vendedor que vender em outra loja
+conta para a meta PESSOAL dele — "venda é venda" (já era o comportamento). Hoje
+conta como dia decorrido (conservador: o R$/dia não conta com o que ainda entra
+hoje); a Fase 3 pode fracionar o dia pela curva horária. A cota do vendedor
+(fração de dias da janela) segue em dias de calendário — mudar mexeria em cota já
+definida.
+
+**Filtros:** (1) o Período subiu para o topo e o padrão é "Mês da competência" —
+trocar o mês das metas deixava a análise em "Este mês"; (2) o histórico de
+atingimento usava o realizado do COLÉGIO filtrado contra a meta da LOJA (todo mês
+abaixo do Prata) — agora é sempre a loja inteira; (3) o bloco Colégios não recorta
+pelo colégio (a ajuda dizia que sim): destaca o escolhido; (4) Em aberto / Em
+andamento / Pronto p/ retirada são a fila de AGORA (não seguem o período) e
+mostram quantos estão parados há mais de 30 dias — 23 dos 28 tinham mais de 90 dias
+em dez/2026; (5) o aviso "sem atribuição" ignorava o filtro de loja. Histórico
+diário: média e eixo só com dias de loja (o domingo zerado puxava a média ~10%),
+eixo em categoria `dd/mm` e separadores pt-BR (`_pt`) nos gráficos do Daily. A
+tabela de vendedores ganhou *Por dia*, *Projeção* e *Fecharia em* (já vinham do
+ETL) e passou a ordenar pelo % da meta — cotas diferentes, o vendido favorecia a
+cota maior.
+
+**Hora da venda:** `pedidos.data` é só data, mas `created_at` é gravado pelo
+webhook do Bling ~5 s depois do pedido (861 pedidos medidos) — confiável desde
+mar/2026, com falhas em jul–ago/2026 (recargas); jan–fev/2026 é hora de recarga.
+O loader passa a trazer `Criado Em` (hora local); regra de uso: só quando cai no
+mesmo dia de `Data`. Pendência sugerida à pipeline: coluna própria com o
+`event_date` do webhook, que recarga não sobrescreve.
+
+**Próximas fases:** (2) cards de desempenho por vendedor (`st.metric` com
+`chart_data`), histórico faturamento × peças em dois painéis com eixo X
+compartilhado (não eixo duplo — ver 2026-08), colégio × vendedor com índice de
+especialização no nível do ITEM (hoje o pedido vai inteiro ao colégio dominante:
+3,4% dos pedidos, 1,1% do valor), comparativo com o ano anterior; (3) vendas por
+hora — hoje × dia típico, mapa de calor dia × hora, barras de um dia; (4) reunião
+do dia, PA na prática (% de pedidos de 1 peça), fila com idade e cliente, ruptura
+que custa venda.
+
 ## 2026-12 · Meta do vendedor por nível e cota congelada no mês
 Dois problemas. (1) A tela *Vendedores por loja* mostrava todos os vendedores
 ativos do Bling como atribuídos: quem não estava salvo recebia a loja do cadastro
