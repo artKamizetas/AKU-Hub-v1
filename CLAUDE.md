@@ -58,7 +58,7 @@ pedidos/                    # Domínio TRANSACIONAL de Pedidos de Compra (etl/ s
     olist.py                # Cliente API v3 Olist/Tiny — POST /pedidos + mapeamento SKU→id
 pages/
   0_Home.py                 # Tela inicial / status do sistema
-  1_Daily.py                # Dashboard Comercial — metas escalonadas (competência) + análise livre (período)
+  1_Daily.py                # Dashboard Comercial — metas, reunião do dia, vendedores, colégios, fila/falta, análise livre
   2_Logistica.py            # Reposição de Loja — filas (separar / falta no CD / recolher) + relatório de separação impresso
   3_Fabrica.py              # "Simulador de Produção" — PCP tático (Sugestão por SKU) + planejamento anual (Visão Geral/rodadas), ambos usando etl/demanda.py como base comum; botão admin "Congelar rodada" → pedidos/
   4_Pedidos.py              # (Admin) Pedidos de Compra — rodadas congeladas, rascunhos, edição, PRONTO, emissão Bling+Olist
@@ -181,12 +181,31 @@ Meta comercial em **três níveis** (Prata < Ouro < Diamante) por **loja × mês
   R$/dia 40% menor). Hoje conta como decorrido. Média do histórico diário e retas do
   *Ritmo do mês* usam o mesmo calendário. Vendedor que vende em outra loja: a venda
   conta para a meta PESSOAL dele ("venda é venda").
-- **Vendedores no Daily:** cards (padrão) × tabela, mesma ordem (% da meta). O
-  card e o mapa colégio × vendedor usam a venda do vendedor na REDE ("venda é
-  venda"), igual ao `df_metas_vendedor`. Histórico diário = dois painéis com X
-  compartilhado (faturamento / peças), cor por loja fixa pela ordem do cadastro
-  (`COR_LOJA`), ano anterior no mesmo dia da semana (−364 dias). Texto markdown
-  com valor em R$ usa `_brl_md` (dois cifrões na linha viram LaTeX).
+- **Tela do Daily (dez/2026):** filtros numa linha só (Competência · Lojas ·
+  Colégio, sem rótulo em cima); seções em `st.container(border=True)` com o título
+  dentro, na ordem Metas → Reunião do dia → Vendedores → Colégios → Para resolver
+  agora → Análise livre. **Vendedores fica SEM o retângulo** (os cards já são
+  caixas — caixa dentro de caixa só somava margem). Card do vendedor: ritmo
+  (nível projetado) grande no canto, `st.metric` com `chart_data` e `ontem`
+  (`delta_color="primary"`), régua 🥈🥇💎 nas metas DELE com a projeção pontilhada,
+  "Próximo: falta R$" + "Por dia: 🥈 R$ · 💎 R$ · média atual R$" (`Media Dia` do
+  ETL) e ▲▼ contra a loja dele. O ritmo fica AO LADO do "Vendido no mês" (no
+  cabeçalho sozinho deixava um vão). **Cadastro × venda:** `daily.sinais_de_janela`
+  (puro) avisa no card quem teve a 1ª venda depois de 3+ dias de loja sem
+  `inicio` cadastrado e quem está 3+ dias de loja sem vender sem `fim` (ritmo
+  vira ⏸️ e a régua perde a projeção); o ETL expõe `Inicio Dia`/`Fim Dia`.
+  Hoje, no gráfico do mês, é barra clara "até HH:MM", fora da média, da
+  contagem de dias na meta e do % da semana. Ranking do dia em 1º/2º/3º (🥇🥈🥉
+  são os NÍVEIS). Fila de pedidos: só os últimos 30 dias contam; o resto é
+  "pendência antiga no Bling" à parte (encomenda especial vive na loja Encomendas). Card e mapa colégio × vendedor usam a venda na
+  REDE ("venda é venda"). Cor por loja fixa pela ordem do cadastro (`COR_LOJA`).
+  Texto markdown com R$ usa `_brl_md` (dois cifrões na linha viram LaTeX).
+- **"Como o mês está andando"** (seção Metas): Dia a dia × Acumulado. O Dia a dia é
+  UM gráfico de faturamento (eixo único — o eixo duplo foi recusado de novo),
+  valor escrito na barra, peças embaixo da data, semanas seg–sáb em faixas
+  alternadas com total e % da meta da semana, só a meta 🥇 do dia como linha (a
+  média vai para a frase de resumo) e ano anterior opcional (traço, −364 dias).
+  Segue a COMPETÊNCIA e a loja inteira, não o Período nem o colégio.
 - **Hora da venda:** use `Hora Venda` do `df_detalhado` (`daily.hora_da_venda`),
   nunca `Criado Em` cru — ele só vale no mesmo dia de `Data` e fora de lote de
   recarga (4+ pedidos no mesmo minuto). O "dia típico" do gráfico por hora é
@@ -197,11 +216,12 @@ Meta comercial em **três níveis** (Prata < Ouro < Diamante) por **loja × mês
   pela super categoria — `daily.conjunto(config)`); o `df_detalhado` traz
   `Tem Cima`/`Tem Baixo` por pedido. A falta de produto do Daily é a fila da
   Reposição (`processar_logistica`), não um cálculo próprio.
-- **Filtros do Daily:** Competência rege metas/ritmo/vendedores/colégios; Período
-  (topo, padrão "Mês da competência") rege a análise do período; o Colégio só
-  recorta a análise do período (metas e histórico de atingimento são sempre da loja
-  inteira; o bloco Colégios destaca o escolhido). A fila Em aberto/Andamento/Pronto
-  é a foto de agora — não segue período.
+- **Filtros do Daily:** Competência rege metas/ritmo/vendedores/colégios e o
+  gráfico do mês; o **Período mora no cabeçalho da Análise livre** (a única seção
+  que ele rege: horário e rankings). O Colégio recorta a fila, a falta de produto e
+  a análise livre — metas, vendedores e colégios são sempre da loja inteira (o bloco
+  Colégios destaca o escolhido). "Para resolver agora" (fila + falta de produto) é
+  a foto de agora — não segue competência nem período.
 - **Persistência em `app.parametros`** (`daily.metas_mensais` + `daily.vendedores_loja`
   + `daily.niveis_vendedor`), todos em `CHAVES_PARAMETROS["daily"]` **e** em `CAMINHOS_SUBSTITUICAO` — sem a
   substituição, um mês/vendedor apagado na UI ressuscitaria do yaml no `deep_merge`.

@@ -90,6 +90,43 @@ def hora_da_venda(data: pd.Series, criado: pd.Series) -> pd.Series:
     return criado.where(mesmo_dia & ~em_lote)
 
 
+# Dias de loja FECHADOS sem venda a partir dos quais o card do vendedor
+# pergunta pelo cadastro (início/fim). Um ou dois dias é folga normal.
+DIAS_SEM_VENDA_ALERTA = 3
+
+
+def sinais_de_janela(dias_de_loja, dias_com_venda, hoje, tem_inicio=False, tem_fim=False,
+                     minimo: int = DIAS_SEM_VENDA_ALERTA) -> dict:
+    """
+    O que a venda diz sobre a janela de trabalho do vendedor no mês, quando o
+    cadastro não diz (sem `inicio`/`fim` em `daily.vendedores_loja`).
+
+    - `inicio_tardio`: data da 1ª venda, quando ela veio depois de `minimo`
+      dias de loja fechados sem venda e o cadastro não tem início — a meta
+      conta o mês inteiro e o vendedor parece atrasado sem estar.
+    - `parado_desde`: última venda (None = nenhuma no mês) e `dias_parado`,
+      quando já são `minimo`+ dias de loja fechados sem venda e o cadastro não
+      tem fim — a projeção supõe que ele segue vendendo.
+
+    `dias_de_loja`: os dias de loja do mês até hoje. Hoje não conta como dia
+    sem venda: ainda está correndo.
+    """
+    fechados = sorted(d for d in dias_de_loja if d < hoje)
+    vendas = sorted(set(dias_com_venda))
+    inicio_tardio = None
+    if not tem_inicio and vendas:
+        if sum(1 for d in fechados if d < vendas[0]) >= minimo:
+            inicio_tardio = vendas[0]
+    parado_desde, dias_parado = None, 0
+    if not tem_fim:
+        ultima = vendas[-1] if vendas else None
+        sem = [d for d in fechados if ultima is None or d > ultima]
+        if len(sem) >= minimo and not (ultima is None and inicio_tardio):
+            parado_desde, dias_parado = ultima, len(sem)
+    return {"inicio_tardio": inicio_tardio, "parado": dias_parado > 0,
+            "parado_desde": parado_desde, "dias_parado": dias_parado}
+
+
 def _linha_resumo(vendido, pecas, pedidos, desconto, metas_fat, metas_pa,
                    dias_decorridos, dias_totais, origem) -> dict:
     """Colunas comuns a uma linha de Loja ou Vendedor: realizado + resumo de
@@ -121,6 +158,9 @@ def _linha_resumo(vendido, pecas, pedidos, desconto, metas_fat, metas_pa,
         "Nivel Projetado": _txt(rf["nivel_projetado"]),
         "Ritmo Necessario": rf["ritmo_necessario"],
         "Dias Restantes": rf["dias_restantes"],
+        # Média por dia de loja JÁ trabalhado (na janela do vendedor): o "hoje
+        # faz R$ X/dia" que se compara com o "precisa R$ Y/dia".
+        "Media Dia": (rf["vendido"] / dias_decorridos) if dias_decorridos and dias_decorridos > 0 else None,
         "PA": rp["pa"],
         "PA Meta Prata": (metas_pa or {}).get("prata"),
         "PA Meta Ouro": (metas_pa or {}).get("ouro"),
@@ -344,13 +384,18 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
             fat_m, pa_m, origem, peso_v = m["faturamento"], m["pa"], m["origem"], m["peso"]
             cota_v, nivel_v, definida_v = m["cota"], m["nivel"], m["definida"]
             dias_dec_v, dias_tot_v = _dias([loja_v], inicio=m["inicio"], fim=m["fim"])
+            ini_v, fim_v = m["inicio"], m["fim"]
         else:
             loja_v, fat_m, pa_m, origem, peso_v = "Sem atribuição", None, None, "ausente", None
             cota_v, nivel_v, definida_v = None, "", False
             dias_dec_v, dias_tot_v = _dias(list(calendarios))
+            ini_v, fim_v = None, None
 
+        # Janela de dias no mês (dia de início e de fim; 1 e o último = sem
+        # data cadastrada). O card usa para perguntar pelo cadastro.
         linha = {"VendedorID": vid, "Vendedor": nome_v, "Loja": loja_v, "Peso": peso_v,
-                 "Nivel Vendedor": nivel_v, "Cota": cota_v, "Cota Definida": definida_v}
+                 "Nivel Vendedor": nivel_v, "Cota": cota_v, "Cota Definida": definida_v,
+                 "Inicio Dia": ini_v, "Fim Dia": fim_v}
         linha.update(_linha_resumo(float(dado["Vendido"]), float(dado["Pecas"]), float(dado["Pedidos"]),
                                     float(dado["Desconto"]), fat_m, pa_m, dias_dec_v, dias_tot_v, origem))
         linhas_vend.append(linha)

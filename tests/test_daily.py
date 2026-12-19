@@ -11,7 +11,9 @@ vendedor e o caminho do mês fechado.
 import pandas as pd
 import pytest
 
-from etl.daily import hora_da_venda, indicadores_pa, processar_daily
+from datetime import date, timedelta
+
+from etl.daily import hora_da_venda, indicadores_pa, processar_daily, sinais_de_janela
 
 
 COMP = "2026-03"
@@ -285,3 +287,58 @@ def test_detalhado_marca_cima_e_baixo_pela_super_categoria(dados_daily, config_d
     det, _, _ = processar_daily(dados, config_daily, competencia=COMP)
     p1 = det[det["ID_pedido"] == "P1"].iloc[0]
     assert bool(p1["Tem Cima"]) and bool(p1["Tem Baixo"])
+
+
+def test_media_dia_e_o_vendido_pelos_dias_de_loja_decorridos(dados_daily, config_daily):
+    _, ml, mv = processar_daily(dados_daily, config_daily, competencia=COMP)
+    for df in (ml, mv):
+        com = df[df["Vendido"] > 0]
+        assert (com["Media Dia"] > 0).all()
+        # run rate = média × dias de loja do mês → média ≤ run rate
+        assert (com["Media Dia"] <= com["Run Rate"] + 1e-6).all()
+
+
+# ---------------------------------------------------------------------
+# Sinais de janela (início tardio / parado) — card do vendedor
+# ---------------------------------------------------------------------
+
+# Dias de loja de 01 a 12/12/2026 (sem os domingos 06 e 13), hoje = 14/12.
+_DIAS = [date(2026, 12, d) for d in range(1, 15) if date(2026, 12, d).weekday() != 6]
+_HOJE = date(2026, 12, 14)
+
+
+def test_sinais_quem_comecou_tarde_sem_inicio_no_cadastro():
+    s = sinais_de_janela(_DIAS, [date(2026, 12, d) for d in (9, 10, 11, 12)], _HOJE)
+    assert s["inicio_tardio"] == date(2026, 12, 9)
+    assert not s["parado"]
+
+
+def test_sinais_inicio_cadastrado_nao_avisa():
+    s = sinais_de_janela(_DIAS, [date(2026, 12, 9)], _HOJE, tem_inicio=True)
+    assert s["inicio_tardio"] is None
+
+
+def test_sinais_quem_parou_conta_so_dias_de_loja_fechados():
+    # Última venda 09/12: 10, 11, 12 sem venda (o domingo 13 e hoje não contam).
+    s = sinais_de_janela(_DIAS, [date(2026, 12, d) for d in range(1, 10)], _HOJE)
+    assert s["parado"] and s["parado_desde"] == date(2026, 12, 9) and s["dias_parado"] == 3
+    assert sinais_de_janela(_DIAS, [date(2026, 12, d) for d in range(1, 10)], _HOJE,
+                            tem_fim=True)["parado"] is False
+
+
+def test_sinais_folga_curta_e_hoje_sem_venda_nao_sao_parada():
+    # Vendeu até 11/12: só 12/12 fechado sem venda; hoje ainda corre.
+    s = sinais_de_janela(_DIAS, [date(2026, 12, d) for d in range(1, 12)], _HOJE)
+    assert not s["parado"] and s["inicio_tardio"] is None
+
+
+def test_sinais_nenhuma_venda_no_mes_e_parado_sem_data():
+    s = sinais_de_janela(_DIAS, [], _HOJE)
+    assert s["parado"] and s["parado_desde"] is None and s["dias_parado"] == len(_DIAS) - 1
+
+
+def test_vendedor_traz_a_janela_de_dias(dados_daily, config_daily):
+    _, _, mv = processar_daily(dados_daily, config_daily, competencia=COMP)
+    assert {"Inicio Dia", "Fim Dia"} <= set(mv.columns)
+    atrib = mv[mv["Loja"] != "Sem atribuição"]
+    assert (atrib["Inicio Dia"] >= 1).all() and (atrib["Fim Dia"] >= atrib["Inicio Dia"]).all()

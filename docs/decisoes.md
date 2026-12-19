@@ -118,6 +118,42 @@ quem tem a página (o `st.page_link` quebra se a página não está no menu).
 — o perfil por hora só compara dias do mesmo horário e exige 2 deles; até lá
 a tela avisa e não projeta.
 
+**Interface (dez/2026, pedido do Diogo):** (1) filtros em UMA linha
+(Competência · Lojas · Colégio, sem rótulo — o valor se explica); o Período foi
+para o cabeçalho da Análise livre, a única seção que ele rege. (2) Seções em
+retângulo com o título dentro, na ordem da leitura do gestor: Metas → Reunião do
+dia → Vendedores → Colégios → Para resolver agora → Análise livre. Vendedores
+ficou SEM retângulo: os cards já são caixas (autorizado pelo Diogo). A tabela
+"Quanto cada um precisa hoje" saiu da reunião — os cards já dizem. Fila e falta
+de produto saíram da análise do período (são foto de agora, não seguiam o
+Período). (3) Card do vendedor: o RITMO (nível projetado) grande no canto; régua
+com as metas 🥈🥇💎 dele e a projeção pontilhada (no lugar da barra até o Ouro);
+"Próximo" + "Para fechar em <nível do ritmo>: precisa × faz por dia" — o card
+antigo dizia "fecharia em Diamante" e logo abaixo "falta para Prata", sem dizer
+qual era o alvo; ▲▼ verde/vermelho contra a loja dele; `ontem` no metric pinta o
+mini gráfico na cor do tema; cards agrupados por loja. (4) Gráfico do mês: o
+eixo duplo pedido foi recusado com o porquê (a escala de cada eixo é arbitrária
+— o cruzamento barra × linha é efeito da régua); no lugar, um gráfico só de
+faturamento com o valor escrito, peças embaixo da data, semanas em faixas com
+total e % da meta, meta do dia como única linha e ano anterior opcional (traço).
+Foi para a seção Metas, ao lado do Acumulado, e segue a competência.
+
+**Ajuste fino antes da produção (dez/2026, revisão com dados reais):** a tela
+"gritava sem motivo" em quatro lugares. (1) Cadastro sem início/fim: Marcos e
+Nadja começaram a vender em 09–10/12 e a Elaine parou em 09/12, mas a meta de
+todos contava o mês inteiro — Nadja em vermelho sem culpa, Elaine "no ritmo
+Ouro". Não mudamos a conta (a correção é no cadastro): o card AVISA
+(`daily.sinais_de_janela`, 3+ dias de loja) e o parado perde a projeção.
+(2) A fila de pedidos era só pendência esquecida (todos com +30 dias, alguns de
+2022): a fila conta 30 dias e o resto vai para "pendências antigas no Bling".
+(3) Hoje às 9h parecia um desastre no gráfico do mês: barra clara e fora das
+contas. (4) 🥇🥈🥉 do ranking colidiam com os níveis da meta: 1º/2º/3º. Também:
+"Último dia de loja" na segunda; nível do faturamento separado do PA (5º KPI);
+loja sem meta de PA mostra o realizado com "sem meta" em vez de sumir; horário
+abre no último dia fechado antes do meio-dia; variação por colégio só com base
+≥ R$ 1 mil; card ~20% mais baixo, com "média atual" no lugar de "hoje faz"
+(o número é a média do mês, não o dia).
+
 **Fica registrado para o futuro:** taxa de conversão (depende de contador de
 fluxo na porta). Pendência à pipeline: coluna própria com o `event_date` do
 webhook, que recarga não sobrescreve.
