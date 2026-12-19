@@ -58,6 +58,11 @@ COLUNAS_SUPABASE = {
         "id_vendedor_bling": "Vendedor", "id_loja_bling": "Loja ID",
         "data": "Data", "valor_total": "Total Venda", "cliente": "Cliente",
         "desconto": "Desconto",  # usado por daily.py (não está no SCHEMA)
+        # Hora de criação no espelho. Desde ago/2026 é gravada pelo webhook
+        # ~5 s depois do pedido no Bling = hora da venda. NÃO é confiável antes
+        # de mar/2026 nem em jul–ago/2026 (recargas em massa): só use quando cair
+        # no MESMO dia de `Data`. Fora do SCHEMA (opcional).
+        "created_at": "Criado Em",
     },
     "Itens": {
         "id_pedido_bling": "ID_pedido", "id_produto_bling": "ID_produto",
@@ -562,6 +567,12 @@ def carregar_dados(_progresso=None) -> dict:
     df["id_situacao"] = pd.to_numeric(df["id_situacao"], errors="coerce")
     # Converte datas em formato ISO (YYYY-MM-DD) ou BR (DD/MM/YYYY)
     df["Data"] = converter_serie_data(df["Data"])
+    if "Criado Em" in df.columns:
+        # timestamptz (UTC) → hora local da loja, sem fuso (compara com `Data`)
+        df["Criado Em"] = (
+            pd.to_datetime(df["Criado Em"], utc=True, errors="coerce", format="ISO8601")
+            .dt.tz_convert("America/Fortaleza").dt.tz_localize(None)
+        )
     df["Total Venda"] = pd.to_numeric(
         df["Total Venda"].astype(str).str.replace(",", "."), errors="coerce"
     ).fillna(0)

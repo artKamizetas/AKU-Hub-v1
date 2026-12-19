@@ -21,11 +21,118 @@ from etl import demanda
 from etl import metas
 
 
+# Pedidos criados no MESMO minuto a partir dos quais o lote é recarga do
+# espelho, não venda: a loja nunca passou de 3 pedidos/minuto (dez/2025–dez/2026),
+# e as recargas gravam dezenas a milhares no mesmo minuto (jan/2026: 625 pedidos
+# em 27 minutos).
+LOTE_RECARGA_POR_MINUTO = 4
+
+
+# Peça de cima × peça de baixo, pela super categoria do cadastro: o pedido que
+# leva as duas é um CONJUNTO. Vestido, maiô, sunga etc. não entram em nenhum
+# lado. Sobrescrevível por daily.conjunto = {"cima": [...], "baixo": [...]}.
+CONJUNTO_PADRAO = {
+    "cima": ["Camiseta", "Polo", "Regata", "Moletom"],
+    "baixo": ["Calça", "Calção", "Short-Saia", "Short", "Legging"],
+}
+
+
+def conjunto(config: dict) -> dict:
+    cfg = ((config or {}).get("daily") or {}).get("conjunto") or {}
+    return {lado: set(cfg.get(lado) or CONJUNTO_PADRAO[lado]) for lado in ("cima", "baixo")}
+
+
+def indicadores_pa(vendas: pd.DataFrame, por: str = None) -> pd.DataFrame:
+    """
+    "PA na prática": de onde vem (ou não) a peça a mais. Por grupo (`por`) ou
+    no total (por=None → uma linha, índice "Total"):
+      Pedidos · PA · % 1 peça (pedidos de uma peça só) · % conjunto (levou
+      peça de cima E de baixo) · % só cima · % só baixo.
+    Espera as colunas do df_detalhado: ID_pedido, Qtd Peças, Tem Cima, Tem Baixo.
+    """
+    colunas = ["Pedidos", "PA", "% 1 peça", "% conjunto", "% só cima", "% só baixo"]
+    if len(vendas) == 0:
+        return pd.DataFrame(columns=colunas)
+    v = vendas.drop_duplicates("ID_pedido")
+    v = v.assign(
+        _um=(v["Qtd Peças"] == 1).astype(float),
+        _conj=(v["Tem Cima"] & v["Tem Baixo"]).astype(float),
+        _cima=(v["Tem Cima"] & ~v["Tem Baixo"]).astype(float),
+        _baixo=(v["Tem Baixo"] & ~v["Tem Cima"]).astype(float),
+    )
+    chave = v[por] if por else pd.Series("Total", index=v.index)
+    g = v.groupby(chave)
+    out = pd.DataFrame({
+        "Pedidos": g["ID_pedido"].nunique(),
+        "PA": g["Qtd Peças"].sum() / g["ID_pedido"].nunique(),
+        "% 1 peça": g["_um"].mean() * 100,
+        "% conjunto": g["_conj"].mean() * 100,
+        "% só cima": g["_cima"].mean() * 100,
+        "% só baixo": g["_baixo"].mean() * 100,
+    })
+    return out[colunas]
+
+
+def hora_da_venda(data: pd.Series, criado: pd.Series) -> pd.Series:
+    """
+    Hora local da venda, ou NaT quando `Criado Em` não é a hora da venda.
+
+    `pedidos.data` é só a data; `created_at` é gravado pelo webhook ~5 s depois
+    do pedido, mas recargas do espelho o sobrescrevem. Vale quando (1) cai no
+    mesmo dia de `Data` e (2) não faz parte de um lote (≥ LOTE_RECARGA_POR_MINUTO
+    pedidos no mesmo minuto). Recebe TODOS os pedidos — o lote se mede no
+    espelho inteiro, não na loja filtrada.
+    """
+    criado = pd.to_datetime(criado, errors="coerce")
+    mesmo_dia = criado.dt.normalize() == pd.to_datetime(data, errors="coerce").dt.normalize()
+    minuto = criado.dt.floor("min")
+    em_lote = minuto.map(minuto.value_counts()).fillna(0) >= LOTE_RECARGA_POR_MINUTO
+    return criado.where(mesmo_dia & ~em_lote)
+
+
+# Dias de loja FECHADOS sem venda a partir dos quais o card do vendedor
+# pergunta pelo cadastro (início/fim). Um ou dois dias é folga normal.
+DIAS_SEM_VENDA_ALERTA = 3
+
+
+def sinais_de_janela(dias_de_loja, dias_com_venda, hoje, tem_inicio=False, tem_fim=False,
+                     minimo: int = DIAS_SEM_VENDA_ALERTA) -> dict:
+    """
+    O que a venda diz sobre a janela de trabalho do vendedor no mês, quando o
+    cadastro não diz (sem `inicio`/`fim` em `daily.vendedores_loja`).
+
+    - `inicio_tardio`: data da 1ª venda, quando ela veio depois de `minimo`
+      dias de loja fechados sem venda e o cadastro não tem início — a meta
+      conta o mês inteiro e o vendedor parece atrasado sem estar.
+    - `parado_desde`: última venda (None = nenhuma no mês) e `dias_parado`,
+      quando já são `minimo`+ dias de loja fechados sem venda e o cadastro não
+      tem fim — a projeção supõe que ele segue vendendo.
+
+    `dias_de_loja`: os dias de loja do mês até hoje. Hoje não conta como dia
+    sem venda: ainda está correndo.
+    """
+    fechados = sorted(d for d in dias_de_loja if d < hoje)
+    vendas = sorted(set(dias_com_venda))
+    inicio_tardio = None
+    if not tem_inicio and vendas:
+        if sum(1 for d in fechados if d < vendas[0]) >= minimo:
+            inicio_tardio = vendas[0]
+    parado_desde, dias_parado = None, 0
+    if not tem_fim:
+        ultima = vendas[-1] if vendas else None
+        sem = [d for d in fechados if ultima is None or d > ultima]
+        if len(sem) >= minimo and not (ultima is None and inicio_tardio):
+            parado_desde, dias_parado = ultima, len(sem)
+    return {"inicio_tardio": inicio_tardio, "parado": dias_parado > 0,
+            "parado_desde": parado_desde, "dias_parado": dias_parado}
+
+
 def _linha_resumo(vendido, pecas, pedidos, desconto, metas_fat, metas_pa,
-                   dia_atual, dias_no_mes, origem) -> dict:
+                   dias_decorridos, dias_totais, origem) -> dict:
     """Colunas comuns a uma linha de Loja ou Vendedor: realizado + resumo de
-    meta (faturamento e PA), delegando a classificação a etl/metas.py."""
-    rf = metas.resumo_faturamento(vendido, metas_fat, dia_atual, dias_no_mes)
+    meta (faturamento e PA), delegando a classificação a etl/metas.py.
+    Os dias são DIAS DE LOJA (metas.dias_de_loja_no_mes), não de calendário."""
+    rf = metas.resumo_faturamento(vendido, metas_fat, dias_decorridos, dias_totais)
     rp = metas.resumo_pa(pecas, pedidos, metas_pa)
     ticket_medio = (vendido / pedidos) if pedidos > 0 else 0.0
 
@@ -50,6 +157,10 @@ def _linha_resumo(vendido, pecas, pedidos, desconto, metas_fat, metas_pa,
         "Run Rate": rf["run_rate"],
         "Nivel Projetado": _txt(rf["nivel_projetado"]),
         "Ritmo Necessario": rf["ritmo_necessario"],
+        "Dias Restantes": rf["dias_restantes"],
+        # Média por dia de loja JÁ trabalhado (na janela do vendedor): o "hoje
+        # faz R$ X/dia" que se compara com o "precisa R$ Y/dia".
+        "Media Dia": (rf["vendido"] / dias_decorridos) if dias_decorridos and dias_decorridos > 0 else None,
         "PA": rp["pa"],
         "PA Meta Prata": (metas_pa or {}).get("prata"),
         "PA Meta Ouro": (metas_pa or {}).get("ouro"),
@@ -121,15 +232,24 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
     ped["NomeVendedor"] = ped["Vendedor"].map(map_vend).fillna("Vend " + ped["Vendedor"])
     ped["Situacao"] = ped["id_situacao"].map(map_sit).fillna("Sit " + ped["id_situacao"].astype(str))
     ped["LojaConfig"] = ped["Loja ID"].map(map_id_nome).fillna("")
+    ped["Hora Venda"] = (hora_da_venda(ped["Data"], ped["Criado Em"]) if "Criado Em" in ped.columns
+                         else pd.Series(pd.NaT, index=ped.index, dtype="datetime64[ns]"))
 
     ped_cols = ped[["ID", "Data", "NomeLoja", "NomeVendedor", "Vendedor", "Cliente",
                      "Pedido", "Situacao", "id_situacao", "Loja ID", "LojaConfig", "Desconto",
-                     ]].rename(columns={"ID": "ID_pedido", "Vendedor": "VendedorID"})
+                     "Hora Venda"]].rename(columns={"ID": "ID_pedido", "Vendedor": "VendedorID"})
 
     # Enriquecer itens com colégio
     itens_c = itens.copy()
     itens_c["Colegio"] = itens_c["ID_produto"].map(map_colegio).fillna("").astype(str)
     itens_c.loc[itens_c["Colegio"].isin(["", "nan"]), "Colegio"] = "Sem Colégio"
+    if "Super_categoria" in detalhes.columns:
+        _sc = itens_c["ID_produto"].map(detalhes.set_index("ID_produto")["Super_categoria"].to_dict())
+    else:
+        _sc = pd.Series("", index=itens_c.index)
+    _lados = conjunto(config)
+    itens_c["_cima"] = _sc.isin(_lados["cima"])
+    itens_c["_baixo"] = _sc.isin(_lados["baixo"])
 
     # ---------------------------------------------------------------
     # 3. Agregar Itens por Pedido (peças reais + valor + desconto)
@@ -155,6 +275,9 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
     df_detalhado["Colegio"] = df_detalhado["Colegio"].fillna("Sem Colégio")
     df_detalhado["Qtd Peças"] = df_detalhado["ID_pedido"].map(pecas_por_pedido).fillna(0).astype(int)
     df_detalhado["Valor Bruto"] = df_detalhado["ID_pedido"].map(valor_bruto_por_pedido).fillna(0)
+    _lado = itens_c.groupby("ID_pedido")[["_cima", "_baixo"]].any()
+    df_detalhado["Tem Cima"] = df_detalhado["ID_pedido"].map(_lado["_cima"]).eq(True)
+    df_detalhado["Tem Baixo"] = df_detalhado["ID_pedido"].map(_lado["_baixo"]).eq(True)
 
     # Desconto total = Desconto do Pedido + Soma de Descontos dos Itens
     desconto_itens = df_detalhado["ID_pedido"].map(desconto_por_pedido).fillna(0)
@@ -180,6 +303,15 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
     # Mês fechado (≠ mês corrente): já está completo, run rate = realizado.
     dia_atual = hoje.day if competencia == competencia_atual else dias_no_mes
 
+    # Ritmo e projeção contam DIAS DE LOJA (sem domingo/feriado), cada loja
+    # pelo seu calendário (feriado municipal). TOTAL = calendário da rede.
+    calendarios = {l["nome"]: metas.calendario_da_loja(config, l["nome"]) for l in cfg_dep["lojas"]}
+
+    def _dias(lojas, inicio=1, fim=None):
+        return metas.dias_de_loja_no_mes(ano_c, mes_c, dia_atual,
+                                         [calendarios[l] for l in lojas if l in calendarios],
+                                         inicio=inicio, fim=fim)
+
     mask_mes = (df_detalhado["Data"].dt.month == mes_c) & (df_detalhado["Data"].dt.year == ano_c)
     mask_sit = df_detalhado["id_situacao"].isin(situacoes_venda)
     vendas_mes = df_detalhado[mask_mes & mask_sit]
@@ -201,7 +333,7 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
         m = metas.metas_da_loja(config, nome_loja, competencia)
         linha = {"Loja": nome_loja}
         linha.update(_linha_resumo(vendido, pecas, n_pedidos, desconto,
-                                    m["faturamento"], m["pa"], dia_atual, dias_no_mes, m["origem"]))
+                                    m["faturamento"], m["pa"], *_dias([nome_loja]), m["origem"]))
         linhas_loja.append(linha)
 
     # Linha TOTAL: soma direta do realizado; meta agregada via etl/metas.py
@@ -215,7 +347,8 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
     total_desconto = sum(r["Desconto"] for r in linhas_loja)
     linha_total = {"Loja": "TOTAL"}
     linha_total.update(_linha_resumo(agg_fat["vendido"], agg_pa["pecas"], agg_pa["pedidos"], total_desconto,
-                                      agg_fat["metas"], agg_pa["metas"], dia_atual, dias_no_mes, "agregada"))
+                                      agg_fat["metas"], agg_pa["metas"], *_dias(list(calendarios)),
+                                      "agregada"))
     linhas_loja.append(linha_total)
 
     df_metas_loja = pd.DataFrame(linhas_loja)
@@ -243,22 +376,28 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
 
         # Projeção e ritmo pela janela que o vendedor TRABALHA no mês: quem
         # entrou no dia 16 seria sempre "atrasado" medido contra o mês inteiro.
-        dia_v, dias_v = dia_atual, dias_no_mes
+        # Venda é venda: o realizado é o do vendedor em qualquer loja; o
+        # calendário é o da loja a que está atribuído.
         if info and info.get("ativo", True) and info.get("loja"):
             loja_v = info["loja"]
             m = metas.metas_do_vendedor(config, vid, loja_v, competencia)
             fat_m, pa_m, origem, peso_v = m["faturamento"], m["pa"], m["origem"], m["peso"]
             cota_v, nivel_v, definida_v = m["cota"], m["nivel"], m["definida"]
-            dias_v = m["fim"] - m["inicio"] + 1
-            dia_v = min(max(dia_atual - m["inicio"] + 1, 0), dias_v)
+            dias_dec_v, dias_tot_v = _dias([loja_v], inicio=m["inicio"], fim=m["fim"])
+            ini_v, fim_v = m["inicio"], m["fim"]
         else:
             loja_v, fat_m, pa_m, origem, peso_v = "Sem atribuição", None, None, "ausente", None
             cota_v, nivel_v, definida_v = None, "", False
+            dias_dec_v, dias_tot_v = _dias(list(calendarios))
+            ini_v, fim_v = None, None
 
+        # Janela de dias no mês (dia de início e de fim; 1 e o último = sem
+        # data cadastrada). O card usa para perguntar pelo cadastro.
         linha = {"VendedorID": vid, "Vendedor": nome_v, "Loja": loja_v, "Peso": peso_v,
-                 "Nivel Vendedor": nivel_v, "Cota": cota_v, "Cota Definida": definida_v}
+                 "Nivel Vendedor": nivel_v, "Cota": cota_v, "Cota Definida": definida_v,
+                 "Inicio Dia": ini_v, "Fim Dia": fim_v}
         linha.update(_linha_resumo(float(dado["Vendido"]), float(dado["Pecas"]), float(dado["Pedidos"]),
-                                    float(dado["Desconto"]), fat_m, pa_m, dia_v, dias_v, origem))
+                                    float(dado["Desconto"]), fat_m, pa_m, dias_dec_v, dias_tot_v, origem))
         linhas_vend.append(linha)
 
     df_metas_vendedor = pd.DataFrame(linhas_vend)

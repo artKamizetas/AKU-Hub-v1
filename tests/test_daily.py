@@ -11,7 +11,9 @@ vendedor e o caminho do mês fechado.
 import pandas as pd
 import pytest
 
-from etl.daily import processar_daily
+from datetime import date, timedelta
+
+from etl.daily import hora_da_venda, indicadores_pa, processar_daily, sinais_de_janela
 
 
 COMP = "2026-03"
@@ -194,3 +196,149 @@ def test_projecao_de_quem_entrou_no_meio_do_mes_usa_os_dias_trabalhados(dados_da
     assert v1["Meta Ouro"] + v2["Meta Ouro"] == pytest.approx(2000.0)
     assert v2["Run Rate"] == pytest.approx(v2["Vendido"])
     assert bool(v2["Cota Definida"]) is False
+
+
+# ---------------------------------------------------------------------
+# Hora da venda (Criado Em)
+# ---------------------------------------------------------------------
+
+def test_hora_da_venda_vale_no_mesmo_dia_e_fora_de_lote():
+    data = pd.Series(pd.to_datetime(["2026-03-10", "2026-03-10", "2026-03-10", "2026-03-11"]))
+    criado = pd.Series(pd.to_datetime([
+        "2026-03-10 10:15:03",   # venda normal
+        "2026-03-10 10:15:40",   # 2 no mesmo minuto: loja cheia, ainda é venda
+        "2026-03-11 15:00:00",   # criado em OUTRO dia: recarga
+        None,                    # sem created_at
+    ]))
+    h = hora_da_venda(data, criado)
+    assert h.iloc[0] == pd.Timestamp("2026-03-10 10:15:03")
+    assert h.iloc[1] == pd.Timestamp("2026-03-10 10:15:40")
+    assert pd.isna(h.iloc[2])
+    assert pd.isna(h.iloc[3])
+
+
+def test_hora_da_venda_descarta_lote_de_recarga_no_mesmo_dia():
+    """Recarga feita no mesmo dia da venda: cai no dia certo, mas a hora é a
+    da recarga — denuncia-se pelo lote no mesmo minuto."""
+    data = pd.Series(pd.to_datetime(["2026-01-05"] * 5 + ["2026-01-05"]))
+    criado = pd.Series(pd.to_datetime(["2026-01-05 17:02:10"] * 5 + ["2026-01-05 09:30:00"]))
+    h = hora_da_venda(data, criado)
+    assert h.iloc[:5].isna().all()
+    assert h.iloc[5] == pd.Timestamp("2026-01-05 09:30:00")
+
+
+def test_detalhado_traz_hora_venda(dados_daily, config_daily):
+    dados = dict(dados_daily)
+    ped = dados["pedidos"].copy()
+    ped["Criado Em"] = pd.Timestamp("2026-03-10 14:05:00")
+    ped.loc[ped["ID"] == "P1", "Criado Em"] = pd.Timestamp("2026-03-10 09:00:00")
+    dados["pedidos"] = ped
+    det, _, _ = processar_daily(dados, config_daily, competencia=COMP)
+    # P2..P4 compartilham o minuto 14:05 (3 pedidos < lote) — seguem valendo
+    assert det.loc[det["ID_pedido"] == "P1", "Hora Venda"].iloc[0].hour == 9
+    assert det.loc[det["ID_pedido"] == "P2", "Hora Venda"].iloc[0].hour == 14
+
+
+def test_detalhado_sem_criado_em_tem_hora_vazia(dados_daily, config_daily):
+    det, _, _ = processar_daily(dados_daily, config_daily, competencia=COMP)
+    assert det["Hora Venda"].isna().all()
+
+
+# ---------------------------------------------------------------------
+# PA na prática (conjunto cima + baixo, pedidos de 1 peça)
+# ---------------------------------------------------------------------
+
+def test_indicadores_pa_conta_conjunto_e_uma_peca():
+    v = pd.DataFrame({
+        "ID_pedido": ["A", "B", "C", "D"],
+        "Vendedor": ["Ana", "Ana", "Bia", "Bia"],
+        "Qtd Peças": [1, 3, 2, 1],
+        "Tem Cima": [True, True, True, False],
+        "Tem Baixo": [False, True, False, True],
+    })
+    tot = indicadores_pa(v).loc["Total"]
+    assert tot["Pedidos"] == 4
+    assert tot["PA"] == pytest.approx(7 / 4)
+    assert tot["% 1 peça"] == pytest.approx(50.0)
+    assert tot["% conjunto"] == pytest.approx(25.0)
+    assert tot["% só cima"] == pytest.approx(50.0)
+    assert tot["% só baixo"] == pytest.approx(25.0)
+
+    por = indicadores_pa(v, por="Vendedor")
+    assert por.loc["Ana", "% conjunto"] == pytest.approx(50.0)
+    assert por.loc["Bia", "% 1 peça"] == pytest.approx(50.0)
+
+
+def test_indicadores_pa_vazio_nao_quebra():
+    assert len(indicadores_pa(pd.DataFrame(columns=["ID_pedido", "Qtd Peças", "Tem Cima", "Tem Baixo"]))) == 0
+
+
+def test_detalhado_marca_cima_e_baixo_pela_super_categoria(dados_daily, config_daily):
+    dados = dict(dados_daily)
+    det_prod = dados["detalhes"].copy()
+    ids = list(det_prod["ID_produto"])
+    det_prod["Super_categoria"] = ["Camiseta", "Calça"][: len(ids)]
+    dados["detalhes"] = det_prod
+    itens = dados["itens"].copy()
+    # P1 ganha também uma peça do segundo produto → conjunto
+    itens = pd.concat([itens, itens[itens["ID_pedido"] == "P1"].assign(ID_produto=ids[1])],
+                      ignore_index=True)
+    dados["itens"] = itens
+    det, _, _ = processar_daily(dados, config_daily, competencia=COMP)
+    p1 = det[det["ID_pedido"] == "P1"].iloc[0]
+    assert bool(p1["Tem Cima"]) and bool(p1["Tem Baixo"])
+
+
+def test_media_dia_e_o_vendido_pelos_dias_de_loja_decorridos(dados_daily, config_daily):
+    _, ml, mv = processar_daily(dados_daily, config_daily, competencia=COMP)
+    for df in (ml, mv):
+        com = df[df["Vendido"] > 0]
+        assert (com["Media Dia"] > 0).all()
+        # run rate = média × dias de loja do mês → média ≤ run rate
+        assert (com["Media Dia"] <= com["Run Rate"] + 1e-6).all()
+
+
+# ---------------------------------------------------------------------
+# Sinais de janela (início tardio / parado) — card do vendedor
+# ---------------------------------------------------------------------
+
+# Dias de loja de 01 a 12/12/2026 (sem os domingos 06 e 13), hoje = 14/12.
+_DIAS = [date(2026, 12, d) for d in range(1, 15) if date(2026, 12, d).weekday() != 6]
+_HOJE = date(2026, 12, 14)
+
+
+def test_sinais_quem_comecou_tarde_sem_inicio_no_cadastro():
+    s = sinais_de_janela(_DIAS, [date(2026, 12, d) for d in (9, 10, 11, 12)], _HOJE)
+    assert s["inicio_tardio"] == date(2026, 12, 9)
+    assert not s["parado"]
+
+
+def test_sinais_inicio_cadastrado_nao_avisa():
+    s = sinais_de_janela(_DIAS, [date(2026, 12, 9)], _HOJE, tem_inicio=True)
+    assert s["inicio_tardio"] is None
+
+
+def test_sinais_quem_parou_conta_so_dias_de_loja_fechados():
+    # Última venda 09/12: 10, 11, 12 sem venda (o domingo 13 e hoje não contam).
+    s = sinais_de_janela(_DIAS, [date(2026, 12, d) for d in range(1, 10)], _HOJE)
+    assert s["parado"] and s["parado_desde"] == date(2026, 12, 9) and s["dias_parado"] == 3
+    assert sinais_de_janela(_DIAS, [date(2026, 12, d) for d in range(1, 10)], _HOJE,
+                            tem_fim=True)["parado"] is False
+
+
+def test_sinais_folga_curta_e_hoje_sem_venda_nao_sao_parada():
+    # Vendeu até 11/12: só 12/12 fechado sem venda; hoje ainda corre.
+    s = sinais_de_janela(_DIAS, [date(2026, 12, d) for d in range(1, 12)], _HOJE)
+    assert not s["parado"] and s["inicio_tardio"] is None
+
+
+def test_sinais_nenhuma_venda_no_mes_e_parado_sem_data():
+    s = sinais_de_janela(_DIAS, [], _HOJE)
+    assert s["parado"] and s["parado_desde"] is None and s["dias_parado"] == len(_DIAS) - 1
+
+
+def test_vendedor_traz_a_janela_de_dias(dados_daily, config_daily):
+    _, _, mv = processar_daily(dados_daily, config_daily, competencia=COMP)
+    assert {"Inicio Dia", "Fim Dia"} <= set(mv.columns)
+    atrib = mv[mv["Loja"] != "Sem atribuição"]
+    assert (atrib["Inicio Dia"] >= 1).all() and (atrib["Fim Dia"] >= atrib["Inicio Dia"]).all()

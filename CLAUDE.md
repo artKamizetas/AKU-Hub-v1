@@ -58,7 +58,7 @@ pedidos/                    # Domínio TRANSACIONAL de Pedidos de Compra (etl/ s
     olist.py                # Cliente API v3 Olist/Tiny — POST /pedidos + mapeamento SKU→id
 pages/
   0_Home.py                 # Tela inicial / status do sistema
-  1_Daily.py                # Dashboard Comercial — metas escalonadas (competência) + análise livre (período)
+  1_Daily.py                # Dashboard Comercial — metas, reunião do dia, vendedores, colégios, fila/falta, análise livre
   2_Logistica.py            # Reposição de Loja — filas (separar / falta no CD / recolher) + relatório de separação impresso
   3_Fabrica.py              # "Simulador de Produção" — PCP tático (Sugestão por SKU) + planejamento anual (Visão Geral/rodadas), ambos usando etl/demanda.py como base comum; botão admin "Congelar rodada" → pedidos/
   4_Pedidos.py              # (Admin) Pedidos de Compra — rodadas congeladas, rascunhos, edição, PRONTO, emissão Bling+Olist
@@ -80,7 +80,7 @@ docs/sql/                   # DDL versionada do schema `app` (aplicar com `pytho
 5. **Nunca** leia tabelas Supabase diretamente nas páginas — sempre passe pelo `loader.py()`
 
 ## DataFrames disponíveis após `carregar_dados()`
-- `dados["pedidos"]` — Pedidos (Loja ID, Data, Total Venda, id_situacao)
+- `dados["pedidos"]` — Pedidos (Loja ID, Data, Total Venda, id_situacao; `Criado Em` = hora local da criação no espelho — hora da venda desde mar/2026, só confiável quando cai no mesmo dia de `Data`)
 - `dados["itens"]` — Itens dos pedidos (ID_pedido, ID_produto, Quantidade)
 - `dados["produtos"]` — Produtos ATIVOS (situacao == "A")
 - `dados["estoque"]` — Saldo físico por depósito (ID_deposito, ID_produto, saldoFisico)
@@ -173,6 +173,55 @@ Meta comercial em **três níveis** (Prata < Ouro < Diamante) por **loja × mês
   ritmo do vendedor usam a janela de dias dele.
 - **PA não é aditivo**: agregar é `Σpeças / Σpedidos` (média ponderada), nunca a média
   dos PAs; e PA não tem run rate — o PA parcial do mês já é a projeção.
+- **Ritmo e projeção contam DIAS DE LOJA** (dez/2026): `metas.calendario_da_loja` /
+  `dias_de_loja_no_mes` — domingo e feriados fechados (municipal só na loja da
+  cidade; com várias lojas na tela vale fração do dia), sobrescrevível por
+  `daily.calendario`. `resumo_faturamento(vendido, metas, dias_decorridos,
+  dias_totais)` recebe dias de loja — **nunca** passe dias de calendário (prometia
+  R$/dia 40% menor). Hoje conta como decorrido. Média do histórico diário e retas do
+  *Ritmo do mês* usam o mesmo calendário. Vendedor que vende em outra loja: a venda
+  conta para a meta PESSOAL dele ("venda é venda").
+- **Tela do Daily (dez/2026):** filtros numa linha só (Competência · Lojas ·
+  Colégio, sem rótulo em cima); seções em `st.container(border=True)` com o título
+  dentro, na ordem Metas → Reunião do dia → Vendedores → Colégios → Para resolver
+  agora → Análise livre. **Vendedores fica SEM o retângulo** (os cards já são
+  caixas — caixa dentro de caixa só somava margem). Card do vendedor: ritmo
+  (nível projetado) grande no canto, `st.metric` com `chart_data` e `ontem`
+  (`delta_color="primary"`), régua 🥈🥇💎 nas metas DELE com a projeção pontilhada,
+  "Próximo: falta R$" + "Por dia: 🥈 R$ · 💎 R$ · média atual R$" (`Media Dia` do
+  ETL) e ▲▼ contra a loja dele. O ritmo fica AO LADO do "Vendido no mês" (no
+  cabeçalho sozinho deixava um vão). **Cadastro × venda:** `daily.sinais_de_janela`
+  (puro) avisa no card quem teve a 1ª venda depois de 3+ dias de loja sem
+  `inicio` cadastrado e quem está 3+ dias de loja sem vender sem `fim` (ritmo
+  vira ⏸️ e a régua perde a projeção); o ETL expõe `Inicio Dia`/`Fim Dia`.
+  Hoje, no gráfico do mês, é barra clara "até HH:MM", fora da média, da
+  contagem de dias na meta e do % da semana. Ranking do dia em 1º/2º/3º (🥇🥈🥉
+  são os NÍVEIS). Fila de pedidos: só os últimos 30 dias contam; o resto é
+  "pendência antiga no Bling" à parte (encomenda especial vive na loja Encomendas). Card e mapa colégio × vendedor usam a venda na
+  REDE ("venda é venda"). Cor por loja fixa pela ordem do cadastro (`COR_LOJA`).
+  Texto markdown com R$ usa `_brl_md` (dois cifrões na linha viram LaTeX).
+- **"Como o mês está andando"** (seção Metas): Dia a dia × Acumulado. O Dia a dia é
+  UM gráfico de faturamento (eixo único — o eixo duplo foi recusado de novo),
+  valor escrito na barra, peças embaixo da data, semanas seg–sáb em faixas
+  alternadas com total e % da meta da semana, só a meta 🥇 do dia como linha (a
+  média vai para a frase de resumo) e ano anterior opcional (traço, −364 dias).
+  Segue a COMPETÊNCIA e a loja inteira, não o Período nem o colégio.
+- **Hora da venda:** use `Hora Venda` do `df_detalhado` (`daily.hora_da_venda`),
+  nunca `Criado Em` cru — ele só vale no mesmo dia de `Data` e fora de lote de
+  recarga (4+ pedidos no mesmo minuto). O "dia típico" do gráfico por hora é
+  PERFIL (fração do dia), não R$ — R$ misturaria baixa e pico.
+  Só compara dias do mesmo horário de funcionamento (`metas.inicio_do_horario`;
+  o sábado virou dia inteiro em 15/12/2026).
+- **PA na prática:** `daily.indicadores_pa` (% 1 peça, % conjunto cima+baixo
+  pela super categoria — `daily.conjunto(config)`); o `df_detalhado` traz
+  `Tem Cima`/`Tem Baixo` por pedido. A falta de produto do Daily é a fila da
+  Reposição (`processar_logistica`), não um cálculo próprio.
+- **Filtros do Daily:** Competência rege metas/ritmo/vendedores/colégios e o
+  gráfico do mês; o **Período mora no cabeçalho da Análise livre** (a única seção
+  que ele rege: horário e rankings). O Colégio recorta a fila, a falta de produto e
+  a análise livre — metas, vendedores e colégios são sempre da loja inteira (o bloco
+  Colégios destaca o escolhido). "Para resolver agora" (fila + falta de produto) é
+  a foto de agora — não segue competência nem período.
 - **Persistência em `app.parametros`** (`daily.metas_mensais` + `daily.vendedores_loja`
   + `daily.niveis_vendedor`), todos em `CHAVES_PARAMETROS["daily"]` **e** em `CAMINHOS_SUBSTITUICAO` — sem a
   substituição, um mês/vendedor apagado na UI ressuscitaria do yaml no `deep_merge`.
