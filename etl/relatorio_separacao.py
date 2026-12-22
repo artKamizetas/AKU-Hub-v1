@@ -6,6 +6,8 @@ operador do CD imprime para separar: uma seção por loja, agrupada por Colégio
 Modelo, com os tamanhos lado a lado (a grade), total por modelo e caixa de
 conferência. Só entra o que tem `Separar > 0`.
 
+Também monta o mapa de gavetas da loja (`montar_mapa_html`), para etiquetar.
+
 Puro: recebe o DataFrame e devolve estruturas/HTML. A página só entrega o
 resultado ao navegador (imprimir ou baixar).
 """
@@ -20,7 +22,8 @@ from pedidos import grade
 def montar_linhas(df: pd.DataFrame) -> list:
     """
     Linhas do relatório, uma por loja × modelo:
-        {loja, colegio, modelo, produto, tamanhos: [(tamanho, qtd)], total}
+        {loja, colegio, modelo, produto, tamanhos: [(tamanho, qtd)], total,
+         no_cd: {tamanho: saldo no CD}}
     Ordenadas por loja → colégio → modelo; tamanhos na ordem da grade.
     """
     if df is None or len(df) == 0:
@@ -34,6 +37,8 @@ def montar_linhas(df: pd.DataFrame) -> list:
             "loja": loja, "colegio": colegio, "modelo": modelo,
             "produto": grade.produto_sem_variacao(grupo["Produto"].iloc[0]),
             "tamanhos": tamanhos,
+            "no_cd": ({t: int(q) for t, q in grupo.groupby("Tamanho")["EstoqueCentral"].sum().items()}
+                      if "EstoqueCentral" in grupo else {}),
             "total": int(grupo["Separar"].sum()),
         })
     return linhas
@@ -57,16 +62,41 @@ _ESTILO = """
   td.modelo { font-family: "Courier New", monospace; white-space: nowrap; }
   td.total, th.total { text-align: right; width: 44px; font-weight: bold; }
   td.ok, th.ok { width: 26px; }
-  .t { display: inline-block; border: 1px solid #000; border-radius: 3px; padding: 1px 5px;
-       margin: 1px 4px 1px 0; white-space: nowrap; }
-  .t b { margin-right: 4px; }
+  /* Larguras fixas: as colunas alinham entre os colégios e a linha só cresce para baixo */
+  table.sep { table-layout: fixed; }
+  table.sep td { padding: 1px 4px; overflow-wrap: break-word; }
+  .sep .c-modelo { width: 104px; }
+  .sep .c-produto { width: 225px; }
+  .sep td.c-produto { font-size: 10px; }
+  .sep .c-total { width: 38px; }
+  .sep td.modelo { font-size: 10.5px; white-space: normal; }
+  /* Caixinha: tamanho + quantidade em destaque | estoque do CD em letra fina */
+  .t { display: inline-flex; border: 1px solid #888; border-radius: 3px; margin: 1px 3px 1px 0;
+       vertical-align: middle; white-space: nowrap; }
+  .t .tirar { display: flex; align-items: center; gap: 4px; padding: 0 4px; font-size: 13px;
+              font-weight: bold; }
+  .t .qtd { font-size: 18px; line-height: 20px; }
+  .t .est { border-left: 1px solid #888; padding: 1px 4px 0; font-size: 9.5px; line-height: 10px;
+            color: #333; text-align: center; }
+  .t .est small { display: block; font-size: 7px; line-height: 8px; }
+  .t.pouco { border-color: #000; outline: 1px solid #000; }
+  .t.pouco .est { border-left-color: #000; }
+  .legenda { margin: 0 0 6px; }
   .rodape { margin-top: 18px; display: flex; gap: 24px; }
   .rodape div { flex: 1; border-top: 1px solid #000; padding-top: 3px; font-size: 10px; }
   .vazio { font-size: 13px; margin-top: 24px; }
 """
 
 
-def _secao_loja(loja: str, linhas: list, data_texto: str) -> str:
+def _tamanho_html(tamanho, qtd: int, no_cd, pouco: int) -> str:
+    """Caixinha de um tamanho: quanto separar em destaque | estoque do CD."""
+    tem_pouco = no_cd is not None and no_cd <= pouco
+    estoque = f'<span class="est"><small>est:</small>{no_cd}</span>' if no_cd is not None else ""
+    return (f'<span class="t{" pouco" if tem_pouco else ""}"><span class="tirar">'
+            f'{html.escape(str(tamanho))}<span class="qtd">{qtd}</span></span>{estoque}</span>')
+
+
+def _secao_loja(loja: str, linhas: list, data_texto: str, pouco: int) -> str:
     total = sum(l["total"] for l in linhas)
     partes = [
         "<section>",
@@ -76,6 +106,11 @@ def _secao_loja(loja: str, linhas: list, data_texto: str) -> str:
         f"<b>{total}</b> peças · {len(linhas)} modelos</div>",
         "</header>",
     ]
+    if any(l["no_cd"] for l in linhas):
+        partes.append(
+            '<p class="legenda">Número grande = quantas separar. <b>est:</b> = estoque do tamanho no CD '
+            f"antes de separar. Borda grossa = tem pouco (até {pouco}): procure também entre os outros "
+            "tamanhos do modelo no nicho antes de marcar como não encontrado.</p>")
     colegio_atual = None
     for linha in linhas:
         if linha["colegio"] != colegio_atual:
@@ -85,13 +120,13 @@ def _secao_loja(loja: str, linhas: list, data_texto: str) -> str:
             pecas = sum(l["total"] for l in linhas if l["colegio"] == colegio_atual)
             partes.append(f"<h2>{html.escape(str(colegio_atual) or 'Sem colégio')} — {pecas} peças</h2>")
             partes.append(
-                '<table><thead><tr><th>Modelo</th><th>Produto</th><th>Tamanho · quantidade</th>'
-                '<th class="total">Total</th><th class="ok">OK</th></tr></thead><tbody>')
-        tamanhos = "".join(
-            f'<span class="t"><b>{html.escape(str(t))}</b>{q}</span>' for t, q in linha["tamanhos"])
+                '<table class="sep"><thead><tr><th class="c-modelo">Modelo</th>'
+                '<th class="c-produto">Produto</th><th>Tamanho · separar · estoque</th>'
+                '<th class="total c-total">Total</th><th class="ok">OK</th></tr></thead><tbody>')
+        tamanhos = "".join(_tamanho_html(t, q, linha["no_cd"].get(t), pouco) for t, q in linha["tamanhos"])
         partes.append(
             f'<tr><td class="modelo">{html.escape(str(linha["modelo"]))}</td>'
-            f'<td>{html.escape(str(linha["produto"]))}</td><td>{tamanhos}</td>'
+            f'<td class="c-produto">{html.escape(str(linha["produto"]))}</td><td>{tamanhos}</td>'
             f'<td class="total">{linha["total"]}</td><td class="ok"></td></tr>')
     if colegio_atual is not None:
         partes.append("</tbody></table>")
@@ -101,10 +136,12 @@ def _secao_loja(loja: str, linhas: list, data_texto: str) -> str:
     return "\n".join(partes)
 
 
-def montar_html(df: pd.DataFrame, data=None, imprimir_ao_abrir: bool = False) -> str:
+def montar_html(df: pd.DataFrame, data=None, imprimir_ao_abrir: bool = False,
+                pouco: int = 5) -> str:
     """
     Documento HTML (A4, CSS de impressão) da separação. Uma página por loja.
     `imprimir_ao_abrir=True` chama o diálogo de impressão do navegador ao carregar.
+    `pouco`: saldo do CD até o qual o tamanho sai destacado (a página passa um atado).
     """
     data_texto = pd.Timestamp.now() if data is None else pd.Timestamp(data)
     data_texto = data_texto.strftime("%d/%m/%Y %H:%M")
@@ -112,7 +149,7 @@ def montar_html(df: pd.DataFrame, data=None, imprimir_ao_abrir: bool = False) ->
 
     corpo = []
     for loja in dict.fromkeys(l["loja"] for l in linhas):
-        corpo.append(_secao_loja(loja, [l for l in linhas if l["loja"] == loja], data_texto))
+        corpo.append(_secao_loja(loja, [l for l in linhas if l["loja"] == loja], data_texto, pouco))
     if not corpo:
         corpo.append(f'<p class="vazio">Nada a separar em {html.escape(data_texto)}.</p>')
 
@@ -121,4 +158,41 @@ def montar_html(df: pd.DataFrame, data=None, imprimir_ao_abrir: bool = False) ->
         '<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">'
         f"<title>Separação {html.escape(data_texto)}</title><style>{_ESTILO}</style></head>"
         f"<body>{''.join(corpo)}{script}</body></html>"
+    )
+
+
+def montar_mapa_html(mapa: pd.DataFrame, loja: str, data=None, imprimir_ao_abrir: bool = False) -> str:
+    """
+    Mapa de gavetas da loja (A4) para arrumar e etiquetar: um modelo por linha,
+    agrupado por colégio, com o nº da gaveta em branco para a loja anotar.
+    `mapa` = `logistica.mapa_de_gavetas`; só entram os modelos com gaveta.
+    """
+    data_texto = (pd.Timestamp.now() if data is None else pd.Timestamp(data)).strftime("%d/%m/%Y")
+    com = mapa[mapa["TemGaveta"].astype(bool)].sort_values(["Colegio", "SuperCategoria", "Modelo"])
+    gavetas = f"{float(com['Vagas'].sum()):g}".replace(".", ",")
+    partes = [
+        "<section><header>",
+        f"<h1>Mapa de gavetas — {html.escape(str(loja))}</h1>",
+        f'<div class="resumo">{html.escape(data_texto)}<br><b>{gavetas}</b> gavetas · '
+        f"{len(com)} modelos</div></header>",
+        "<p>A gaveta é do modelo o ano todo, mesmo vazia. <b>Meia</b> = divide a gaveta com outro "
+        "modelo de meia gaveta. Anote o número da gaveta e etiquete.</p>",
+    ]
+    for colegio, grupo in com.groupby("Colegio", sort=True):
+        partes.append(f"<h2>{html.escape(str(colegio) or 'Sem colégio')}</h2>")
+        partes.append("<table><thead><tr><th>Modelo</th><th>Produto</th><th>Vaga</th>"
+                      '<th class="total">Cabem</th><th style="width:70px">Gaveta nº</th>'
+                      "</tr></thead><tbody>")
+        for l in grupo.to_dict("records"):
+            partes.append(
+                f'<tr><td class="modelo">{html.escape(str(l["Modelo"]))}</td>'
+                f'<td>{html.escape(str(l["Produto"]))}</td><td>{html.escape(str(l["Vaga"]))}</td>'
+                f'<td class="total">{int(l["Capacidade"])}</td><td></td></tr>')
+        partes.append("</tbody></table>")
+    partes.append("</section>")
+    script = "<script>window.onload = function () { window.print(); };</script>" if imprimir_ao_abrir else ""
+    return (
+        '<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">'
+        f"<title>Mapa de gavetas {html.escape(str(loja))}</title><style>{_ESTILO}</style></head>"
+        f"<body>{''.join(partes)}{script}</body></html>"
     )

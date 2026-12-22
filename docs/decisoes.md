@@ -9,6 +9,41 @@ Records). Adicione no topo as mais recentes.
 
 ---
 
+## 2026-12 · Reposição arredonda para o atado do CD
+O CD amarra as peças em atados de 5 (Diogo). Na fila de 22/12, 109 das 140 linhas saíam em peça
+solta; com a regra são 63, com 99 peças a mais. **Só para cima e só quando cabe:** para baixo
+criaria falta, e sempre para cima passaria do limite da arara nos modelos de Natal sem gaveta (a
+maior parte das 63 que continuam soltas). O excedente não é estoque
+perdido: antecipa a reposição dos próximos dias, então o SKU volta menos vezes à lista. O `Alvo`
+continua sendo a necessidade da loja — o atado é regra de separação, não de demanda.
+
+## 2026-12 · Colégio "Encerrando": como tirar um colégio de linha
+O colégio LMN fechou e não havia como dizer isso ao Hub. **Desativar no Bling logo de cara é o
+passo errado:** produto inativo some do loader, então as peças que ainda estão na loja deixam de
+aparecer em "Recolher" — somem da tela, não da prateleira. **Decisão (Diogo):** uma situação por
+colégio, `colegios[COL].encerrando`, em Configurações → Colégios e Crescimento → Por colégio.
+Marcado, o colégio sai da projeção de demanda (Produção e Reposição de uma vez), do sortimento de
+toda loja e do mapa de gavetas; o estoque da loja vira "Recolher" com motivo próprio. O painel
+mostra o que falta (lojas, CD, saldo negativo, pedidos no Hub) e só com o estoque zerado diz que
+já pode desativar no Bling. **O SKU sai da projeção em vez de ficar com demanda zero** porque a
+política order-up-to pediria produção para cobrir saldo negativo ou backlog. **Pedidos não travam
+o veredito:** pedido emitido e já recebido fica EMITIDO para sempre no Hub. **Por colégio, não por
+modelo** — é o caso que existe; produto avulso segue sendo desativado na fonte.
+
+## 2026-12 · Reposição: mapa de gavetas pelo perfil da alta
+A gaveta é espaço de armazenamento, então **quem a ocupa não depende do CD nem do mês**
+(decisão do Diogo). O dono da vaga sai da venda prevista da ALTA na loja e vale o ano todo; o
+alvo do dia só decide quanto vai dentro. **Descartado na mesma semana:** distribuir pela venda
+dos próximos dias com preferência de 20% a quem já estava — a simulação trocava dezenas de donos
+entre dezembro e fevereiro. Os dados sustentam o perfil fixo: 38 dos 40 modelos mais vendidos em
+Natal se repetem entre as duas últimas altas. **Uma vaga por modelo** (53 modelos, 80% da venda
+da alta × 33 e 65% com várias vagas para os campeões). **Outras decisões do Diogo:** Natal tem 46
+gavetas; Mossoró não tem (nichos + estoque de fundo) e fica sem teto até a fase 2;
+Calça/Camiseta/Polo/Vestido na gaveta inteira, Calção/Short-Saia/Short/Regata/Legging/Maiô/
+Sunga/Body em meia; **Moletom só na arara** (volumoso, pouco giro; limite provisório de 4 por
+tamanho); arara de 2, até 3 se necessário. Capacidades da tabela do gaveteiro (Polo e Calça usam
+o tecido que mais vende: 35).
+
 ## 2026-12 · Daily: ritmo por dia de loja, filtros coerentes e hora da venda no loader
 Revisão da tela do Daily (Fase 1 de 4). **Bug de cálculo no uso principal:** o
 "R$/dia nos dias restantes", a projeção e as retas do *Ritmo do mês* contavam dias

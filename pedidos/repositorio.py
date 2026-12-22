@@ -439,6 +439,13 @@ class RepositorioPedidos:
         df["investimento_final"] = df["investimento_final"].fillna(0.0).astype(float)
         return df.sort_values(["colegio", "super_categoria"]).reset_index(drop=True)
 
+    def listar_pedidos_do_colegio(self, colegio: str) -> list:
+        """Pedidos não cancelados do colégio, em qualquer rodada ([{titulo, status, ...}])."""
+        pedidos = self._selecionar(TAB_PEDIDO, {"colegio": colegio},
+                                   colunas="id,titulo,status,bling_id,olist_id")
+        return sorted((p for p in pedidos if p["status"] != estados.CANCELADO),
+                      key=lambda p: str(p.get("titulo") or ""))
+
     def listar_itens(self, pedido_id: str) -> pd.DataFrame:
         itens = self._selecionar(TAB_ITEM, {"pedido_id": pedido_id})
         df = pd.DataFrame(itens)

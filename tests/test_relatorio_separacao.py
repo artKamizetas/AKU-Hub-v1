@@ -64,3 +64,28 @@ def test_html_escapa_o_texto_do_cadastro():
 
 def test_imprimir_ao_abrir_injeta_o_script():
     assert "window.print" in rs.montar_html(_fila(), imprimir_ao_abrir=True)
+
+
+def test_mapa_impresso_so_com_gaveta_e_escapado():
+    mapa = pd.DataFrame([
+        ("SES020", "Calça <b>", "SES", "Calça", "Inteira", 1.0, True, 35),
+        ("NEV023", "Calção", "NEV", "Calção", "Meia", 0.5, True, 45),
+        ("NEV999", "Fora", "NEV", "Calça", "Inteira", 1.0, False, 35),
+    ], columns=["Modelo", "Produto", "Colegio", "SuperCategoria", "Vaga", "Vagas", "TemGaveta", "Capacidade"])
+    doc = rs.montar_mapa_html(mapa, "Natal", data="2026-12-22")
+    assert "<b>1,5</b> gavetas · 2 modelos" in doc and "22/12/2026" in doc
+    assert "NEV999" not in doc and "Calça &lt;b&gt;" in doc
+    assert doc.index("NEV023") < doc.index("SES020")
+    assert "window.print" not in doc
+    assert "window.print" in rs.montar_mapa_html(mapa, "Natal", imprimir_ao_abrir=True)
+
+
+def test_saldo_do_cd_por_tamanho_com_destaque_no_que_tem_pouco():
+    doc = rs.montar_html(_fila().assign(EstoqueCentral=[23, 5, 40, 40, 40, 40, 40, 40]), data="2026-10-09")
+    assert 'G<span class="qtd">4</span></span><span class="est"><small>est:</small>23</span>' in doc
+    assert '<span class="t pouco"><span class="tirar">PP<span class="qtd">2</span></span>' in doc
+    assert doc.count("t pouco") == 1 and "procure também" in doc
+
+
+def test_sem_saldo_na_fila_nao_mostra_legenda():
+    assert "est:" not in rs.montar_html(_fila(), data="2026-10-09")

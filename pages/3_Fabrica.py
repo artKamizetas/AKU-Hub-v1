@@ -18,7 +18,7 @@ import pandas as pd
 
 from etl.fabrica import processar_fabrica
 from etl.planejamento import calcular_sazonalidade, simular_rodadas
-from etl.demanda import listar_rodadas_selecionaveis
+from etl.demanda import colegios_encerrando, listar_rodadas_selecionaveis
 from pedidos import builder as pedidos_builder
 from pedidos.repositorio import obter_repositorio, RodadaJaCongelada
 
@@ -91,6 +91,11 @@ st.caption(
     "**Visão Geral** planeja o ano (cenário de rodadas + projeção de estoque). "
     "**Sugestão por SKU** monta o pedido de uma rodada específica."
 )
+
+_encerrando = sorted(colegios_encerrando(config))
+if _encerrando:
+    st.caption(f":material/block: **{', '.join(_encerrando)}** em encerramento: fora da demanda e da "
+               "sugestão de produção (Configurações → Colégios e Crescimento).")
 
 # Sazonalidade (calculada uma vez — usada na projeção e no gráfico de contexto)
 sazonalidade = calcular_sazonalidade(dados, config)

@@ -255,6 +255,7 @@ def config_reposicao(config):
         "nivel_servico_default": 95,
         "aplicar_crescimento": False,
         "recolher_horizonte_dias": 120,
+        "pecas_por_atado": 1,        # peça solta; o atado tem testes próprios
         "lojas": {"Natal": {"prazo_entrega_dias": 1}, "Mossoró": {"prazo_entrega_dias": 2}},
         "sortimento": {"Natal": ["COL", "OUT"], "Mossoró": ["COL"]},
     }

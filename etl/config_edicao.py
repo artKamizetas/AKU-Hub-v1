@@ -27,6 +27,9 @@ CAMPOS_COLEGIO = {
 
 TOLERANCIA = 1e-6
 
+SITUACAO_ATIVO = "Ativo"
+SITUACAO_ENCERRANDO = "Encerrando"
+
 
 def _vazio(valor) -> bool:
     """Célula sem valor: None, texto em branco ou NaN (como o editor devolve)."""
@@ -53,7 +56,8 @@ def aplicar_edicao_colegios(colegios: dict, linhas: list) -> tuple:
     a seguir o medido/padrão). Devolve `(novo_dict, n_overrides)`. Não muta a
     entrada.
 
-    `crescimento_grupos` (a matriz por série) e os colégios que não estão na
+    `situacao` ("Ativo"/"Encerrando", opcional) vira `encerrando: True` e não
+    conta como override. `crescimento_grupos` (a matriz por série) e os colégios que não estão na
     tabela passam intactos; colégio que ficou sem nenhum campo sai do dict.
     """
     novo = _copia(colegios)
@@ -70,6 +74,11 @@ def aplicar_edicao_colegios(colegios: dict, linhas: list) -> tuple:
             else:
                 entrada[campo] = converter(valor)
                 n_overrides += 1
+        if "situacao" in linha:                  # só grava a exceção; Ativo é a ausência
+            if linha["situacao"] == SITUACAO_ENCERRANDO:
+                entrada["encerrando"] = True
+            else:
+                entrada.pop("encerrando", None)
         if entrada:
             novo[colegio] = entrada
         else:
@@ -166,6 +175,51 @@ def aplicar_edicao_capacidade(linhas: list, padrao) -> dict:
         if super_categoria and super_categoria != CAPACIDADE_PADRAO and pecas is not None and pecas != base:
             novo[super_categoria] = pecas
     return novo
+
+
+VAGA_MEIA = "Meia gaveta"
+VAGA_INTEIRA = "Gaveta inteira"
+VAGA_ARARA = "Só arara"
+LIMITE_SO_ARARA = 4
+
+
+def aplicar_edicao_meia_gaveta(linhas: list) -> list:
+    """
+    Coluna "Vaga" da tabela de capacidade → `reposicao.meia_gaveta` (lista
+    ordenada das super categorias que ocupam meia gaveta). Vazio = inteira.
+    """
+    return sorted({
+        str(linha.get("super_categoria") or "").strip()
+        for linha in linhas
+        if str(linha.get("super_categoria") or "").strip()
+        and str(linha.get("super_categoria")).strip() != CAPACIDADE_PADRAO
+        and linha.get("vaga") == VAGA_MEIA
+    })
+
+
+def aplicar_edicao_so_arara(linhas: list) -> dict:
+    """
+    Super categorias marcadas "Só arara" → `reposicao.so_arara` = {tipo: peças
+    por tamanho}. Marcada sem limite digitado ganha LIMITE_SO_ARARA; limite
+    digitado em tipo que usa gaveta é ignorado.
+    """
+    novo = {}
+    for linha in linhas:
+        super_categoria = str(linha.get("super_categoria") or "").strip()
+        if super_categoria and super_categoria != CAPACIDADE_PADRAO and linha.get("vaga") == VAGA_ARARA:
+            novo[super_categoria] = _inteiro_ou_none(linha.get("arara"), minimo=1) or LIMITE_SO_ARARA
+    return novo
+
+
+def aplicar_edicao_mapa(linhas: list) -> tuple:
+    """
+    Mapa de gavetas editado na Logística → `(modelos com gaveta, gavetas usadas)`.
+    `linhas`: dicts com `Modelo`, `TemGaveta` e `Vagas` (1 / 0,5 / 0). Tipo só
+    arara (Vagas 0) nunca entra, mesmo marcado.
+    """
+    com_gaveta = [l for l in linhas if bool(l.get("TemGaveta")) and float(l.get("Vagas") or 0) > 0]
+    return (sorted({str(l["Modelo"]).strip() for l in com_gaveta}),
+            sum(float(l["Vagas"]) for l in com_gaveta))
 
 
 def aplicar_edicao_sortimento(linhas: list, lojas: list) -> dict:
