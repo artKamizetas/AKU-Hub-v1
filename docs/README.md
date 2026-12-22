@@ -26,6 +26,7 @@ Art Kamizetas (aparece nos contextos de produção/PCP).
 | [requisitos/reposicao-loja-v2.md](requisitos/reposicao-loja-v2.md) | **Spec (implementada)** — Reposição de Loja v2: Estoque-Alvo por loja × SKU, gavetas, sortimento, rateio do CD, relatório de separação |
 | [requisitos/espelho-pedidos-compra.md](requisitos/espelho-pedidos-compra.md) | **Pedido à pipeline (ABERTO)** — espelhar os pedidos de compra do Bling para o "em trânsito" |
 | [requisitos/alteracao-pos-emissao.md](requisitos/alteracao-pos-emissao.md) | **Spec (implementada e validada nos ERPs)** — alterar e cancelar pedido de compra já emitido, sobrepondo Bling e Olist enquanto está em aberto nos dois |
+| [requisitos/transferencias.md](requisitos/transferencias.md) | **Spec (implementada; lançamento testado no Bling)** — transferências entre depósitos: fluxo, reserva, fatos da API do Bling e divergências no recebimento |
 | [requisitos/metas-escalonadas.md](requisitos/metas-escalonadas.md) | **Spec (implementada)** — Metas Prata/Ouro/Diamante por loja × mês (Faturamento e PA); meta do vendedor rateada da loja |
 | [requisitos/backfill-situacao-pedidos.md](requisitos/backfill-situacao-pedidos.md) | **Achado de dados (ABERTO, para a pipeline)** — `pedidos.id_situacao_bling` tem duas codificações incompatíveis; histórico ≤ fev/2026 usa códigos órfãos. Requer backfill |
 

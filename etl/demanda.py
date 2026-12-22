@@ -26,6 +26,16 @@ def _nivel_para_z(nivel: float) -> float:
     return NIVEL_SERVICO_Z.get(round(nivel), 1.65)
 
 
+def colegios_encerrando(config: dict) -> set:
+    """
+    Colégios marcados "Encerrando" (`colegios[COL].encerrando`): deixam de ser
+    produzidos e repostos, mas o produto segue ATIVO no Bling até o estoque
+    acabar — inativo some do loader e o saldo da loja sumiria da Logística.
+    """
+    return {str(c).strip() for c, v in (config.get("colegios") or {}).items()
+            if isinstance(v, dict) and v.get("encerrando")}
+
+
 def restringir_a_ativos(dados: dict) -> dict:
     """
     Cópia rasa de `dados` com `itens` e `detalhes` restritos aos produtos
@@ -604,11 +614,16 @@ def calcular_demanda_mensal_por_sku(dados: dict, config: dict, ativo_crescimento
     _it_baixa = _it_baixa[~_it_baixa["Data"].dt.month.isin(janela_alta_set)]
     vendas_baixa_recentes = _it_baixa.groupby("ID_produto")["Quantidade"].sum().to_dict()
 
+    encerrando = colegios_encerrando(config)
     resultados = []
     for _, prod in produtos.iterrows():
         id_prod = str(prod["ID"]).strip()
         sku = prod["codigo"]
         colegio = str(col_map.get(id_prod, "")).strip()
+        if colegio in encerrando:
+            # Fora da projeção (e não com demanda 0): sem linha aqui o SKU não
+            # entra na simulação, que pediria produção para cobrir saldo negativo.
+            continue
         grupo = str(grp_map.get(id_prod, "")).strip()
         categoria = str(cat_map.get(id_prod, "")).strip()
 

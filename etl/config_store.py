@@ -56,6 +56,7 @@ CAMINHOS_SUBSTITUICAO = {
     "daily.metas_mensais", "daily.vendedores_loja", "daily.niveis_vendedor",
     "daily.loja_trocada",
     "reposicao.lojas", "reposicao.capacidade_gaveta", "reposicao.sortimento",
+    "reposicao.mapa_gavetas", "reposicao.so_arara",
 }
 
 

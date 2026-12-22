@@ -178,6 +178,36 @@ def test_capacidade_padrao_invalido_cai_em_50_e_minimo_e_1():
     assert novo == {"_padrao": 50, "Boné": 1}
 
 
+def test_meia_gaveta_so_lista_o_marcado():
+    novo = ce.aplicar_edicao_meia_gaveta([
+        {"super_categoria": "Calção", "vaga": ce.VAGA_MEIA},
+        {"super_categoria": " Short-Saia ", "vaga": ce.VAGA_MEIA},
+        {"super_categoria": "Calça", "vaga": ce.VAGA_INTEIRA},
+        {"super_categoria": "Polo", "vaga": None},          # vazio = inteira
+        {"super_categoria": "", "vaga": ce.VAGA_MEIA},
+    ])
+    assert novo == ["Calção", "Short-Saia"]
+
+
+def test_so_arara_guarda_o_limite():
+    novo = ce.aplicar_edicao_so_arara([
+        {"super_categoria": "Moletom", "vaga": ce.VAGA_ARARA, "arara": 6.0},
+        {"super_categoria": "Maiô", "vaga": ce.VAGA_ARARA, "arara": None},     # sem limite → 4
+        {"super_categoria": "Calça", "vaga": ce.VAGA_INTEIRA, "arara": 9},     # usa gaveta
+    ])
+    assert novo == {"Moletom": 6, "Maiô": 4}
+
+
+def test_mapa_soma_as_vagas_e_barra_so_arara():
+    modelos, usadas = ce.aplicar_edicao_mapa([
+        {"Modelo": "B", "TemGaveta": True, "Vagas": 1.0},
+        {"Modelo": "A", "TemGaveta": True, "Vagas": 0.5},
+        {"Modelo": "MOL", "TemGaveta": True, "Vagas": 0.0},
+        {"Modelo": "C", "TemGaveta": False, "Vagas": 1.0},
+    ])
+    assert modelos == ["A", "B"] and usadas == 1.5
+
+
 def test_sortimento_toda_loja_sai_com_chave():
     """Loja sem nenhum colégio marcado precisa da chave: é ela que impede o
     motor de voltar ao derivado das vendas."""
@@ -198,3 +228,26 @@ def test_sortimento_cadastrado_e_o_que_o_motor_le():
         params, ["Natal", "Mossoró"], {"Mossoró": {"SES", "NEV"}})
     assert sortimento == {"Natal": {"SES"}, "Mossoró": set()}
     assert set(origem.values()) == {reposicao.ORIGEM_CADASTRO}
+
+
+# ---------------------------------------------------------------------
+# Situação do colégio (Ativo / Encerrando)
+# ---------------------------------------------------------------------
+
+def test_encerrando_grava_so_a_excecao_e_nao_conta_como_ajuste():
+    novo, n = ce.aplicar_edicao_colegios({}, [
+        {**linha("LMN"), "situacao": ce.SITUACAO_ENCERRANDO},
+        {**linha("NEV"), "situacao": ce.SITUACAO_ATIVO}])
+    assert novo == {"LMN": {"encerrando": True}} and n == 0
+
+
+def test_voltar_para_ativo_remove_a_marca_e_preserva_o_resto():
+    atual = {"LMN": {"encerrando": True, "nivel_servico": 99}}
+    novo, _ = ce.aplicar_edicao_colegios(
+        atual, [{**linha("LMN", ns=99), "situacao": ce.SITUACAO_ATIVO}])
+    assert novo == {"LMN": {"nivel_servico": 99}}
+
+
+def test_linha_sem_situacao_nao_mexe_na_marca():
+    novo, _ = ce.aplicar_edicao_colegios({"LMN": {"encerrando": True}}, [linha("LMN")])
+    assert novo == {"LMN": {"encerrando": True}}

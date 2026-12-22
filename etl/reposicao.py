@@ -8,11 +8,18 @@ Um único número por loja × SKU, no lugar do antigo "VM + Pulmão":
     Demanda da janela  = Σ demanda da loja nos dias [hoje, hoje + janela)
     Segurança          = Fator de Serviço × √(Demanda da janela × PA)
     Alvo ideal         = max(exposição mínima, ⌈Demanda da janela + Segurança⌉)
-    Alvo               = Alvo ideal limitado pelo espaço (arara + gavetas do modelo)
+    Alvo               = Alvo ideal limitado pelo espaço (arara + vagas de gaveta do modelo)
 
-Aqui ficam as peças pequenas e testáveis; quem as costura é
-`etl/logistica.py::processar_logistica`. Sem streamlit. Spec:
-docs/requisitos/reposicao-loja-v2.md.
+Espaço (dez/2026) — duas decisões separadas:
+  QUEM tem gaveta   = o mapa da loja: uma vaga por modelo, para quem mais vende na
+                      ALTA (`sugerir_mapa`), valendo o ano todo depois de
+                      confirmado (`mapa_gavetas`). Não olha CD nem calendário: a
+                      gaveta é do modelo mesmo vazia.
+  QUANTO vai dentro = o alvo do dia, até a capacidade da vaga.
+A vaga é a gaveta inteira ou meia (`meia_gaveta`); super categoria em `so_arara`
+(ex.: Moletom) não usa gaveta e tem limite próprio por tamanho. A arara guarda
+`exposicao_minima` por tamanho e expande até `exposicao_maxima` só para o que a
+gaveta não cobriu.
 """
 
 import math
@@ -31,12 +38,17 @@ CAPACIDADE_PADRAO = "_padrao"
 
 DEFAULTS = {
     "exposicao_minima": 2,
+    "exposicao_maxima": 3,
     "cobertura_dias_alta": 3,
     "cobertura_dias_baixa": 15,
     "nivel_servico_default": 95,
     "aplicar_crescimento": True,
     "recolher_horizonte_dias": 120,
+    "pecas_por_atado": 5,
 }
+
+VAGA_INTEIRA = 1.0
+MEIA_VAGA = 0.5
 
 # Sortimento derivado das vendas: o colégio só conta se a loja vendeu ao menos
 # isto em 12 meses (mesmo gate de volume do crescimento observado). Sem ele,
@@ -64,9 +76,16 @@ def parametros(config: dict) -> dict:
             out[chave] = vm[chave]
         else:
             out[chave] = padrao
+    # A arara nunca expande para MENOS que a exposição mínima.
+    out["exposicao_maxima"] = max(int(out["exposicao_maxima"]), int(out["exposicao_minima"]))
     out["lojas"] = rep.get("lojas") or {}
     out["capacidade_gaveta"] = rep.get("capacidade_gaveta") or {}
+    out["meia_gaveta"] = sorted({str(s).strip() for s in (rep.get("meia_gaveta") or []) if str(s).strip()})
+    out["so_arara"] = {str(s).strip(): max(int(v), 1)
+                       for s, v in (rep.get("so_arara") or {}).items() if str(s).strip() and v}
+    out["mapa_gavetas"] = rep.get("mapa_gavetas") or {}
     out["sortimento"] = rep.get("sortimento") or {}
+    out["encerrando"] = demanda.colegios_encerrando(config)
     return out
 
 
@@ -94,6 +113,35 @@ def capacidade_da_gaveta(params: dict, super_categoria: str) -> int:
     cap = params["capacidade_gaveta"]
     valor = cap.get(str(super_categoria).strip()) or cap.get(CAPACIDADE_PADRAO) or 50
     return max(int(valor), 1)
+
+
+def vaga_da_super_categoria(params: dict, super_categoria: str) -> float:
+    """Fração de gaveta que o modelo ocupa: inteira, meia ou nenhuma (só arara)."""
+    sc = str(super_categoria).strip()
+    if sc in params["so_arara"]:
+        return 0.0
+    return MEIA_VAGA if sc in params["meia_gaveta"] else VAGA_INTEIRA
+
+
+def arara_maxima(params: dict, super_categoria: str) -> int:
+    """Peças por tamanho que a arara aguenta: o limite do tipo só-arara ou o geral."""
+    return params["so_arara"].get(str(super_categoria).strip(), int(params["exposicao_maxima"]))
+
+
+def capacidade_da_vaga(params: dict, super_categoria: str) -> int:
+    """Peças que cabem na VAGA do modelo: a gaveta, a metade dela ou zero (só arara)."""
+    vaga = vaga_da_super_categoria(params, super_categoria)
+    return max(int(capacidade_da_gaveta(params, super_categoria) * vaga), 1) if vaga else 0
+
+
+def mapa_confirmado(params: dict, nome_loja: str):
+    """
+    Conjunto de modelos com gaveta no mapa confirmado da loja; None = nunca
+    confirmado (vale a sugestão). Mapa confirmado VAZIO é uma decisão: devolve set().
+    """
+    if nome_loja not in params["mapa_gavetas"]:
+        return None
+    return {str(m).strip() for m in (params["mapa_gavetas"][nome_loja] or []) if str(m).strip()}
 
 
 # =====================================================================
@@ -198,6 +246,7 @@ def sortimento_efetivo(params: dict, nomes_lojas: list, colegios_vendidos: dict)
         else:
             sortimento[nome] = set(colegios_vendidos.get(nome) or set())
             origem[nome] = ORIGEM_VENDAS
+        sortimento[nome] -= params["encerrando"]      # vale mesmo marcado no cadastro
     return sortimento, origem
 
 
@@ -241,50 +290,46 @@ def colegios_vendidos_por_loja(dados: dict, config: dict, data_hoje, meses: int 
 # Espaço (gavetas)
 # =====================================================================
 
-def distribuir_gavetas(fundo_por_modelo: dict, capacidade_por_modelo: dict, n_gavetas) -> dict:
+def sugerir_mapa(venda_alta: dict, vaga_por_modelo: dict, n_gavetas) -> set:
     """
-    Distribui as gavetas da loja entre os modelos. `fundo` = peças do modelo que
-    não cabem na arara (Σ tamanhos de `alvo ideal − exposição`).
+    Modelos que merecem gaveta: UMA vaga cada, de quem mais vende na alta para
+    quem menos vende, até as gavetas da loja acabarem.
 
-    Uma a uma, a gaveta vai para o modelo com mais fundo ainda descoberto — um
-    campeão pode levar mais de uma. `n_gavetas=None` (loja sem cadastro) = sem
-    teto: todo modelo recebe as que pedir.
+    `venda_alta` = {modelo: peças previstas na alta inteira, nesta loja}. É um
+    perfil anual, de propósito: a venda dos próximos dias oscila com o calendário
+    e fazia o mapa trocar de dono a cada semana. Uma vaga por modelo cobre mais
+    da venda do que dar várias aos campeões (80% × 65% em Natal).
 
-    Retorna {modelo: (gavetas, peças cobertas)} só para quem tem fundo > 0.
+    Vaga 0 (só arara) e modelo sem venda na alta ficam fora — produto novo entra
+    pelo ajuste manual. Quem não cabe na meia gaveta que sobrou cede a vez a um
+    modelo menor.
     """
-    pedidas = []                       # (peças que a gaveta cobre, modelo, ordem)
-    for modelo, fundo in fundo_por_modelo.items():
-        fundo = int(fundo)
-        capacidade = max(int(capacidade_por_modelo.get(modelo, 50)), 1)
-        ordem = 0
-        while fundo > 0:
-            cobre = min(capacidade, fundo)
-            pedidas.append((cobre, str(modelo), ordem))
-            fundo -= cobre
-            ordem += 1
-
-    # Dentro de um modelo a cobertura não cresce de uma gaveta para a seguinte,
-    # então pegar as N maiores do conjunto respeita a ordem (a 2ª nunca entra
-    # sem a 1ª); `ordem` desempata gavetas iguais do mesmo modelo.
-    pedidas.sort(key=lambda g: (-g[0], g[1], g[2]))
-    concedidas = pedidas if n_gavetas is None else pedidas[:max(int(n_gavetas), 0)]
-
-    resultado = {modelo: (0, 0) for modelo, fundo in fundo_por_modelo.items() if int(fundo) > 0}
-    chave = {str(m): m for m in resultado}
-    for cobre, modelo, _ in concedidas:
-        gavetas, coberto = resultado[chave[modelo]]
-        resultado[chave[modelo]] = (gavetas + 1, coberto + cobre)
-    return resultado
+    livres = max(int(round(float(n_gavetas or 0) * 2)), 0)      # em meias-gavetas
+    escolhidos = set()
+    for modelo in sorted(venda_alta, key=lambda m: (-venda_alta[m], str(m))):
+        meias = int(round(float(vaga_por_modelo.get(modelo, VAGA_INTEIRA)) * 2))
+        if venda_alta[modelo] <= 0 or meias == 0 or meias > livres:
+            continue
+        escolhidos.add(modelo)
+        livres -= meias
+    return escolhidos
 
 
-def aplicar_teto_espaco(ideais: dict, exposicao_minima: int, pecas_cobertas: int) -> dict:
+def aplicar_teto_espaco(ideais: dict, exposicao_minima: int, pecas_cobertas: int,
+                        exposicao_maxima: int = None) -> dict:
     """
     Alvo de cada SKU do modelo dado o fundo que as gavetas cobrem.
 
     Fundo todo coberto → alvo = ideal. Coberto em parte → cada tamanho recebe a
     sua proporção do que cabe (maiores restos levam as sobras, para a soma fechar
     exatamente no que cabe). Sem gaveta → fica na exposição.
+
+    O que a gaveta não cobriu ainda pode ir para a arara, que expande de
+    `exposicao_minima` até `exposicao_maxima` peças por tamanho "se necessário"
+    — por isso essa folga entra DEPOIS da gaveta, nunca no lugar dela.
     """
+    folga = max(int(exposicao_maxima if exposicao_maxima is not None else exposicao_minima)
+                - int(exposicao_minima), 0)
     base = {sku: min(int(ideal), int(exposicao_minima)) for sku, ideal in ideais.items()}
     fundo = {sku: max(int(ideal) - base[sku], 0) for sku, ideal in ideais.items()}
     total = sum(fundo.values())
@@ -297,7 +342,7 @@ def aplicar_teto_espaco(ideais: dict, exposicao_minima: int, pecas_cobertas: int
     sobra = cabe - sum(extra.values())
     for sku in sorted(cota, key=lambda s: (-(cota[s] - extra[s]), str(s)))[:sobra]:
         extra[sku] += 1
-    return {sku: base[sku] + extra[sku] for sku in ideais}
+    return {sku: base[sku] + extra[sku] + min(folga, max(fundo[sku] - extra[sku], 0)) for sku in ideais}
 
 
 # =====================================================================
@@ -335,6 +380,61 @@ def ratear_cd(necessidades: dict, estoques: dict, venda_diaria: dict, saldo_cd) 
         restante[escolhida] -= 1
         saldo -= 1
     return alocado
+
+
+def separar_em_atados(separar: dict, folga: dict, saldo_cd, atado: int) -> dict:
+    """
+    Ajusta o que sai do CD para não desfazer atado.
+
+    O CD guarda o SKU em atados de `atado` peças e o que sobra num atado menor
+    (24 = 4 de 5 + 1 de 4). Sem desfazer nada saem múltiplos de `atado`, com ou
+    sem o atado menor inteiro. A quantidade SOBE para a próxima dessas se couber
+    na `folga` da loja (peças a mais que ela pode receber) e no saldo do CD; se
+    não couber, sai o pedido exato, em peças soltas — nunca desce, para o
+    arredondamento não criar falta na loja.
+
+    Retorna {loja: {"qtd", "atados", "menor", "soltas", "desfaz"}}: atados
+    fechados, peças do atado menor levado inteiro, peças soltas, e se foi preciso
+    abrir um atado fechado. `atado` ≤ 1 desliga (tudo sai solto).
+    """
+    atado = int(atado or 0)
+    saldo = max(int(saldo_cd), 0)
+    livre = saldo - sum(separar.values())
+    menor = saldo % atado if atado > 1 else 0         # zera quando alguém o leva ou abre
+    saida = {}
+    for loja in sorted(separar, key=lambda l: -separar[l]):
+        q = int(separar[loja])
+        if q <= 0 or atado <= 1:
+            saida[loja] = {"qtd": q, "atados": 0, "menor": 0, "soltas": q, "desfaz": False}
+            continue
+        teto = q + max(min(folga.get(loja, 0), livre), 0)
+        for v in range(q, q + atado):
+            resto = v % atado
+            if v <= teto and (resto == 0 or resto == menor):
+                saida[loja] = {"qtd": v, "atados": v // atado, "menor": resto, "soltas": 0, "desfaz": False}
+                livre -= v - q
+                menor = 0 if resto else menor
+                break
+        else:
+            soltas = q % atado
+            saida[loja] = {"qtd": q, "atados": q // atado, "menor": 0, "soltas": soltas,
+                           "desfaz": soltas > menor}
+            menor = 0
+    return saida
+
+
+def descrever_atados(atados: int, menor: int, soltas: int) -> str:
+    """"2 atados" · "1 atado + atado de 3" · "1 atado + 2 soltas"."""
+    if menor == 1:                       # atado de uma peça é peça solta
+        menor, soltas = 0, soltas + 1
+    partes = []
+    if atados:
+        partes.append(f"{atados} atado{'s' if atados > 1 else ''}")
+    if menor:
+        partes.append(f"atado de {menor}")
+    if soltas:
+        partes.append(f"{soltas} solta{'s' if soltas > 1 else ''}")
+    return " + ".join(partes)
 
 
 def excesso_loja(estoque_loja, alvo: int, demanda_horizonte: float, em_sortimento: bool) -> int:

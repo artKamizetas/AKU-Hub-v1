@@ -91,11 +91,11 @@ def main():
               f" = {r['Seguranca']:.2f}")
         print(f"  Alvo ideal:         max(exposição {int(params['exposicao_minima'])}, "
               f"⌈{r['DemandaJanela']:.2f} + {r['Seguranca']:.2f}⌉) = {int(r['AlvoIdeal'])}")
-        print(f"  Espaço:             modelo {r['Modelo']} com {int(r['Gavetas'])} gaveta(s)"
+        print(f"  Espaço:             modelo {r['Modelo']} com {r['Gavetas']:g} gaveta(s)"
               f"{' — LIMITADO' if r['LimitadoPorEspaco'] else ''}")
         print(f"  ALVO:               {int(r['Alvo'])}")
         print(f"  Estoque da loja:    {r['EstoqueLoja']:.0f} | Estoque do CD: {r['EstoqueCentral']:.0f}")
-        print(f"  Necessidade:        {int(r['Necessidade'])} → Separar {int(r['Separar'])} · "
+        print(f"  Necessidade:        {int(r['Necessidade'])} → Separar {int(r['Separar'])} ({r['Atados'] or '—'}) · "
               f"Falta {int(r['Falta'])} · Excesso {int(r['Excesso'])}")
         print(f"  AÇÃO:               {r['Acao']}  {r['MotivoExcesso']}")
 

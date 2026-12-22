@@ -36,6 +36,66 @@ de meta do histórico só em mês com meta cadastrada; "PA na prática" em três
   `st.container` não tem cor de fundo; se um upgrade do Streamlit mudar as classes, o card
   só volta a ser branco.
 
+## 2026-12 · Transferências entre depósitos no Hub
+A tela de transferência em lote do Bling é ruim, e o Hub já sabia o que mandar mas esquecia assim que
+imprimia. **Decisão (Diogo):** a fila Separar vira uma transferência salva (rascunho → separação →
+conferida → finalizada), e o Hub fará o lançamento no Bling quando o **CD** finalizar; o ok da loja é
+só gestão interna. A API não tem transferência: são dois lançamentos por SKU, que não se apagam e não são
+idempotentes. Por isso cada um é anotado antes do envio, e resposta perdida vira pergunta, nunca reenvio.
+**Quem envia é o Streamlit**, não uma função no Supabase: a conexão já vive ali, e dois sistemas
+disputariam a renovação do token; em troca, a tela fica aberta durante o envio. **A
+transferência aberta reserva a peça:** sem isso, gerar duas no mesmo dia prometeria o mesmo estoque.
+**A reserva dura 90 min depois de finalizar**, até o espelho refletir o movimento.
+**Loja confere no papel (Diogo):** folha impressa na mesma ordem da tela, baixa no computador. A tela grava cada
+célula na hora (saiu o "Só salvar", que perdia o digitado ao trocar de transferência) e o lançamento foi para
+uma janela: em linha, a barra ficava fora da área visível e parecia travado.
+
+**Divergência no recebimento:** a loja só sinaliza e outra pessoa decide; o ajuste é uma transferência comum
+ligada à original, então herda a conferência de saldo e a retomada sem código próprio. Perda só admin e
+supervisor. Spec: `docs/requisitos/transferencias.md`.
+
+## 2026-12 · Seletor com número no rótulo perde a escolha
+O Streamlit guarda a escolha de `selectbox`/`segmented_control` pelo RÓTULO. Se ele leva contagem ou
+status e isso muda, a escolha volta calada para a primeira opção: na tela de Transferências o operador
+cairia em outra transferência; na Logística, trocar de loja marcava "Separar" com a tabela de Recolher.
+O AppTest não pegou, só o navegador. **Regra:** a escolha mora em chave própria do `session_state` e o
+widget é refeito quando o rótulo muda (`ui_seletor.seletor_com_contagem`).
+
+## 2026-12 · Reposição arredonda para o atado do CD
+O CD amarra as peças em atados de 5 (Diogo). Na fila de 22/12, 109 das 140 linhas saíam em peça
+solta; com a regra são 63, com 99 peças a mais. **Só para cima e só quando cabe:** para baixo
+criaria falta, e sempre para cima passaria do limite da arara nos modelos de Natal sem gaveta (a
+maior parte das 63 que continuam soltas). O excedente não é estoque
+perdido: antecipa a reposição dos próximos dias, então o SKU volta menos vezes à lista. O `Alvo`
+continua sendo a necessidade da loja — o atado é regra de separação, não de demanda.
+
+## 2026-12 · Colégio "Encerrando": como tirar um colégio de linha
+O colégio LMN fechou e não havia como dizer isso ao Hub. **Desativar no Bling logo de cara é o
+passo errado:** produto inativo some do loader, então as peças que ainda estão na loja deixam de
+aparecer em "Recolher" — somem da tela, não da prateleira. **Decisão (Diogo):** uma situação por
+colégio, `colegios[COL].encerrando`, em Configurações → Colégios e Crescimento → Por colégio.
+Marcado, o colégio sai da projeção de demanda (Produção e Reposição de uma vez), do sortimento de
+toda loja e do mapa de gavetas; o estoque da loja vira "Recolher" com motivo próprio. O painel
+mostra o que falta (lojas, CD, saldo negativo, pedidos no Hub) e só com o estoque zerado diz que
+já pode desativar no Bling. **O SKU sai da projeção em vez de ficar com demanda zero** porque a
+política order-up-to pediria produção para cobrir saldo negativo ou backlog. **Pedidos não travam
+o veredito:** pedido emitido e já recebido fica EMITIDO para sempre no Hub. **Por colégio, não por
+modelo** — é o caso que existe; produto avulso segue sendo desativado na fonte.
+
+## 2026-12 · Reposição: mapa de gavetas pelo perfil da alta
+A gaveta é espaço de armazenamento, então **quem a ocupa não depende do CD nem do mês**
+(decisão do Diogo). O dono da vaga sai da venda prevista da ALTA na loja e vale o ano todo; o
+alvo do dia só decide quanto vai dentro. **Descartado na mesma semana:** distribuir pela venda
+dos próximos dias com preferência de 20% a quem já estava — a simulação trocava dezenas de donos
+entre dezembro e fevereiro. Os dados sustentam o perfil fixo: 38 dos 40 modelos mais vendidos em
+Natal se repetem entre as duas últimas altas. **Uma vaga por modelo** (53 modelos, 80% da venda
+da alta × 33 e 65% com várias vagas para os campeões). **Outras decisões do Diogo:** Natal tem 46
+gavetas; Mossoró não tem (nichos + estoque de fundo) e fica sem teto até a fase 2;
+Calça/Camiseta/Polo/Vestido na gaveta inteira, Calção/Short-Saia/Short/Regata/Legging/Maiô/
+Sunga/Body em meia; **Moletom só na arara** (volumoso, pouco giro; limite provisório de 4 por
+tamanho); arara de 2, até 3 se necessário. Capacidades da tabela do gaveteiro (Polo e Calça usam
+o tecido que mais vende: 35).
+
 ## 2026-12 · Daily: ritmo por dia de loja, filtros coerentes e hora da venda no loader
 Revisão da tela do Daily (Fase 1 de 4). **Bug de cálculo no uso principal:** o
 "R$/dia nos dias restantes", a projeção e as retas do *Ritmo do mês* contavam dias

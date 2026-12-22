@@ -49,8 +49,11 @@ from ui_tabelas import (
     col_texto, col_moeda, col_colegio, col_pecas, col_numero,
 )
 from etl import config_edicao
+from etl.demanda import colegios_encerrando
+from etl.encerramento import resumo_encerramento
 from etl.reposicao import parametros as parametros_reposicao
 from etl.config_store import extrair_parametros, obter_repositorio_parametros
+from pedidos.repositorio import obter_repositorio as obter_repositorio_pedidos
 from pedidos.integracoes.repositorio import obter_repositorio_integracoes
 from pedidos.integracoes import oauth, bling as cliente_bling, olist as cliente_olist
 from auth_store import (
@@ -890,12 +893,18 @@ def _bloco_alvo_da_loja(config, params):
                 "Alvo de cada tamanho = venda prevista da loja nos dias de cobertura "
                 "(mais o prazo de entrega) + uma margem de segurança. Nunca abaixo da exposição."
             )
-            c1, c2, c3 = st.columns(3)
+            c1, c1b, c2, c3 = st.columns(4)
             exposicao = c1.number_input(
                 "Exposição mínima (peças por tamanho)",
                 value=int(params["exposicao_minima"]), min_value=0,
                 help="Peças de cada tamanho × modelo na arara. É o piso do alvo de todo "
                      "produto vivo dos colégios que a loja atende.",
+            )
+            exposicao_max = c1b.number_input(
+                "Arara até (peças por tamanho)",
+                value=int(params["exposicao_maxima"]), min_value=0,
+                help="Quanto a arara aguenta quando precisa: o que a gaveta não cobriu "
+                     "(ou o modelo sem gaveta) sobe da exposição mínima até aqui.",
             )
             cobertura_alta = c2.number_input(
                 "Cobertura na alta (dias)",
@@ -909,7 +918,13 @@ def _bloco_alvo_da_loja(config, params):
                 help="Dias de venda que a loja guarda na baixa, quando a reposição é "
                      "semanal ou sob solicitação.",
             )
-            c1, c2, c3 = st.columns(3)
+            c1, c2, c3, c4 = st.columns(4)
+            pecas_atado = c4.number_input(
+                "Peças por atado no CD",
+                value=int(params["pecas_por_atado"]), min_value=1,
+                help="O CD guarda as peças amarradas nesta quantidade. A separação arredonda "
+                     "para cima até fechar o atado quando cabe na loja. 1 = peça solta.",
+            )
             nivel_servico = c1.selectbox(
                 "Nível de serviço padrão (%)",
                 options=NIVEIS_SERVICO,
@@ -935,10 +950,12 @@ def _bloco_alvo_da_loja(config, params):
     if salvar:
         rep = config.setdefault("reposicao", {})
         rep["exposicao_minima"] = int(exposicao)
+        rep["exposicao_maxima"] = max(int(exposicao_max), int(exposicao))
         rep["cobertura_dias_alta"] = int(cobertura_alta)
         rep["cobertura_dias_baixa"] = int(cobertura_baixa)
         rep["nivel_servico_default"] = int(nivel_servico)
         rep["recolher_horizonte_dias"] = int(horizonte)
+        rep["pecas_por_atado"] = int(pecas_atado)
         rep["aplicar_crescimento"] = bool(params["aplicar_crescimento"])
         config.setdefault("logistica", {})["dias_analise_giro"] = int(dias_analise)
         _fechar_reposicao(config, "Alvo da loja salvo. A Logística recalcula na próxima abertura.")
@@ -961,10 +978,15 @@ def _bloco_espaco_da_loja(config, params, dados):
         str(s).strip() for s in dados["detalhes"]["Super_categoria"].dropna()
         if str(s).strip() and str(s).strip().lower() != "nan"
     })
+    meia, so_arara = set(params["meia_gaveta"]), params["so_arara"]
     df_capacidade = pd.DataFrame([
-        {"super_categoria": s, "pecas": capacidade.get(s)} for s in super_categorias
+        {"super_categoria": s, "pecas": capacidade.get(s),
+         "vaga": (config_edicao.VAGA_ARARA if s in so_arara
+                  else config_edicao.VAGA_MEIA if s in meia else config_edicao.VAGA_INTEIRA),
+         "arara": so_arara.get(s)}
+        for s in super_categorias
     ])
-    for df, colunas in ((df_lojas, ("prazo_entrega_dias", "gavetas")), (df_capacidade, ("pecas",))):
+    for df, colunas in ((df_lojas, ("prazo_entrega_dias", "gavetas")), (df_capacidade, ("pecas", "arara"))):
         for coluna in colunas:
             df[coluna] = pd.to_numeric(df[coluna], errors="coerce").astype("Int64")
 
@@ -972,9 +994,10 @@ def _bloco_espaco_da_loja(config, params, dados):
         with st.container(border=True):
             st.markdown("**Prazo e espaço de cada loja**")
             st.caption(
-                "As gavetas guardam o que não cabe na arara. O sistema as distribui entre os "
-                "modelos de maior venda prevista (um campeão pode levar mais de uma); modelo "
-                "sem gaveta fica só com a exposição. **Gavetas vazio** = loja sem limite de espaço."
+                "As gavetas guardam o que não cabe na arara. Cada modelo ocupa uma vaga — a "
+                "gaveta inteira ou meia gaveta, conforme o tipo de peça — e as vagas vão para os "
+                "modelos que mais vendem na alta (o mapa é revisado na Logística). Peça volumosa "
+                "pode ficar **só na arara**, com limite próprio. **Gavetas vazio** = loja sem limite de espaço."
             )
             c1, c2 = st.columns(2)
             with c1:
@@ -1006,7 +1029,19 @@ def _bloco_espaco_da_loja(config, params, dados):
                         "super_categoria": col_texto("Super categoria"),
                         "pecas": st.column_config.NumberColumn(
                             "Peças por gaveta", min_value=1, step=1,
-                            help="Quantas peças deste tipo cabem numa gaveta. Vazio = o padrão."),
+                            help="Quantas peças deste tipo cabem numa gaveta INTEIRA. Vazio = o padrão."),
+                        "vaga": st.column_config.SelectboxColumn(
+                            "Vaga do modelo",
+                            options=[config_edicao.VAGA_INTEIRA, config_edicao.VAGA_MEIA,
+                                     config_edicao.VAGA_ARARA],
+                            required=True,
+                            help="Peça grande e de muito giro ganha a gaveta inteira; peça "
+                                 "pequena divide a gaveta com outro modelo e guarda a metade; peça "
+                                 "volumosa (moletom) não usa gaveta."),
+                        "arara": st.column_config.NumberColumn(
+                            "Arara até", min_value=1, step=1,
+                            help="Só para o tipo \"Só arara\": peças por tamanho que a arara "
+                                 f"aguenta. Vazio = {config_edicao.LIMITE_SO_ARARA}."),
                     },
                     disabled=["super_categoria"],
                     **padrao_tabela(EDITOR, len(df_capacidade), max_linhas=8),
@@ -1019,6 +1054,8 @@ def _bloco_espaco_da_loja(config, params, dados):
         rep["lojas"] = config_edicao.aplicar_edicao_lojas(_registros(lojas_editado))
         rep["capacidade_gaveta"] = config_edicao.aplicar_edicao_capacidade(
             _registros(capacidade_editada), cap_padrao)
+        rep["so_arara"] = config_edicao.aplicar_edicao_so_arara(_registros(capacidade_editada))
+        rep["meia_gaveta"] = config_edicao.aplicar_edicao_meia_gaveta(_registros(capacidade_editada))
         _fechar_reposicao(config, "Prazo e espaço salvos. A Logística recalcula na próxima abertura.")
 
 
@@ -1369,7 +1406,9 @@ def _bloco_por_colegio():
     taxa_padrao = 1 + float(config.get("fabrica", {}).get("crescimento_pct", 0)) / 100
     prop_global = round(float(calcular_proporcao_baixa(dados_ativos, config)), 3)
     medido = _crescimento_medido(dados_ativos, config) or {}
-    colegios = sorted(c for c in det["Colegio"].unique() if c and c != "nan")
+    # Os em encerramento seguem na lista mesmo sem produto ativo, para dar como desfazer
+    colegios = sorted({c for c in det["Colegio"].unique() if c and c != "nan"}
+                      | colegios_encerrando(config))
 
     st.markdown(
         "Preencha **só onde você sabe de algo que os dados não sabem**. Célula **vazia** "
@@ -1389,6 +1428,8 @@ def _bloco_por_colegio():
     df_colegios = pd.DataFrame([
         {
             "colegio": c,
+            "situacao": (config_edicao.SITUACAO_ENCERRANDO if (cfg_colegios.get(c) or {}).get("encerrando")
+                         else config_edicao.SITUACAO_ATIVO),
             "taxa_crescimento": (cfg_colegios.get(c) or {}).get("taxa_crescimento"),
             "nivel_servico": (cfg_colegios.get(c) or {}).get("nivel_servico"),
             "proporcao_baixa": (cfg_colegios.get(c) or {}).get("proporcao_baixa"),
@@ -1410,6 +1451,12 @@ def _bloco_por_colegio():
             df_colegios,
             column_config={
                 "colegio": col_colegio(),
+                "situacao": st.column_config.SelectboxColumn(
+                    "Situação", required=True,
+                    options=[config_edicao.SITUACAO_ATIVO, config_edicao.SITUACAO_ENCERRANDO],
+                    help="Encerrando = deixou de ser atendido: para a produção e a reposição, "
+                         "libera as gavetas e manda recolher o estoque das lojas. Desative no "
+                         "Bling só depois de zerar o estoque."),
                 "taxa_crescimento": st.column_config.NumberColumn(
                     "Taxa de crescimento (×)", min_value=0.0, step=0.01, format="%.2f",
                     help="Multiplicador do colégio inteiro (1,10 = +10%). Vence o medido. "
@@ -1446,6 +1493,46 @@ def _bloco_por_colegio():
             f"{n_overrides} ajuste(s) manual(is) gravado(s) — o resto segue a regra geral.",
             icon=":material/check_circle:",
         )
+
+    # `config` já reflete a edição recém-salva
+    for colegio in sorted(colegios_encerrando(config)):
+        _painel_encerramento(carregar_dados(), config, colegio)
+
+
+def _painel_encerramento(dados, config, colegio: str) -> None:
+    """O que falta para concluir a saída do colégio."""
+    r = resumo_encerramento(dados, config, colegio)
+    with st.container(border=True):
+        st.markdown(f"**Encerramento — {colegio}**")
+        if r["produtos_ativos"] == 0:
+            st.success("Produtos já desativados no Bling. Encerramento concluído.",
+                       icon=":material/check_circle:")
+        else:
+            c = st.columns(len(r["pecas_loja"]) + 2)
+            for alvo, (loja, pecas) in zip(c, r["pecas_loja"].items()):
+                alvo.metric(f"Recolher de {loja}", f"{num(pecas)} pçs")
+            c[-2].metric("Saldo no CD", f"{num(r['pecas_cd'])} pçs",
+                         help="Venda ou dê destino antes de desativar.")
+            c[-1].metric("Saldo negativo", f"{num(r['skus_negativos'])} SKUs",
+                         help="Acerte no Bling: o negativo esconde o saldo real.")
+            if r["pode_desativar"]:
+                st.success(f"Estoque zerado: já pode desativar os {num(r['produtos_ativos'])} produtos "
+                           "no Bling (e os produtos pai).", icon=":material/check_circle:")
+            else:
+                st.info("Ainda não desative no Bling: produto inativo some do Hub, e o saldo que "
+                        "falta recolher sumiria junto.", icon=":material/info:")
+        try:
+            pedidos = obter_repositorio_pedidos().listar_pedidos_do_colegio(colegio)
+        except Exception as e:
+            st.warning(f"Não foi possível ler os pedidos de compra: {e}", icon=":material/warning:")
+            return
+        if pedidos:
+            st.markdown(f"**{num(len(pedidos))} pedidos de compra não cancelados no Hub** — cancele na "
+                        "página Pedidos os que não serão entregues:")
+            exibir(pd.DataFrame(pedidos)[["titulo", "status"]], MEMORIA,
+                   {"titulo": col_texto("Pedido"), "status": col_texto("Status")})
+            st.page_link("pages/4_Pedidos.py", label="Abrir Pedidos de Compra",
+                         icon=":material/receipt_long:")
 
 
 def _bloco_por_serie():

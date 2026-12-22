@@ -74,23 +74,50 @@ Simulador (`demanda._nivel_para_z`).
 - **Exposição só para produto vivo:** SKU sem demanda projetada na rede não ganha os 2 de
   exposição (o cadastro do Bling mantém produto morto como ativo).
 
-### 2.4 Espaço (gavetas)
-A loja expõe `exposicao_minima` peças por tamanho na arara e guarda o resto em gavetas.
-- Parâmetros: gavetas por loja (`reposicao.lojas[loja].gavetas`) e peças por gaveta por super
-  categoria (`reposicao.capacidade_gaveta`, com `_padrao`).
-- **Modelo** = SKU pai (`pedidos.grade.identificar`). **Fundo** do modelo = Σ tamanhos de
-  `alvo ideal − exposição`.
-- `reposicao.distribuir_gavetas`: as gavetas vão, uma a uma, para o modelo com mais fundo ainda
-  descoberto. Um campeão pode levar mais de uma.
-- `reposicao.aplicar_teto_espaco`: fundo todo coberto → alvo = ideal; coberto em parte → cada
-  tamanho recebe a sua proporção; sem gaveta → fica na exposição. `LimitadoPorEspaco` marca
-  quem ficou abaixo do ideal (depende de reposição frequente).
-- Loja **sem** `gavetas` cadastrado = sem teto. `gavetas: 0` = só a arara.
+**Colégio encerrando** (`colegios[COL].encerrando`, em Colégios e Crescimento → Por colégio) sai
+do sortimento de todas as lojas mesmo que esteja no cadastro: nada a separar, estoque inteiro em
+"Recolher" (motivo "Colégio encerrando") e gaveta liberada. O produto continua ativo no Bling até
+o estoque zerar — inativo some do Hub com o saldo junto.
+
+### 2.4 Espaço: arara + gavetas (revisto em dez/2026)
+Duas decisões separadas, que antes se misturavam:
+
+**Quem tem gaveta — o mapa da loja, anual.** `reposicao.sugerir_mapa` dá UMA vaga por modelo
+(SKU pai), de quem mais vende na alta naquela loja para quem menos vende, até as gavetas
+acabarem. Não olha o estoque do CD nem o mês: a gaveta é do modelo mesmo vazia. O gestor revisa
+e salva na Logística (`reposicao.mapa_gavetas = {loja: [modelos]}`, admin); depois de salvo é o
+mapa que manda, até alguém mudar. Produto novo não tem venda na última alta: entra à mão.
+- *Por que o perfil da alta:* em Natal, 38 dos 40 modelos mais vendidos na alta 24/25 se repetem
+  na 25/26, e 34 de 40 na baixa. A venda dos próximos dias, usada antes, trocava dezenas de donos
+  entre dezembro e fevereiro.
+- *Por que uma vaga por modelo:* 53 modelos e 80% da venda da alta, contra 33 e 65% dando várias
+  vagas aos campeões. O custo é o campeão girar a gaveta em ~4 dias em janeiro.
+
+**Quanto vai dentro — o alvo do dia**, até a capacidade da vaga (`aplicar_teto_espaco`; coberto
+em parte → cada tamanho recebe a sua proporção).
+- Vaga por super categoria: gaveta inteira, meia (`meia_gaveta`, metade de `capacidade_gaveta`)
+  ou **só arara** (`so_arara = {tipo: peças por tamanho}` — Moletom: volumoso e de pouco giro,
+  vai na arara lateral; o limite 4 é provisório).
+- A arara guarda `exposicao_minima` (2) por tamanho e expande até `exposicao_maxima` (3) só para
+  o que a gaveta não cobriu.
+- Loja sem `gavetas` = sem teto (Mossoró: nichos + estoque de fundo, capacidade na fase 2).
+  `gavetas: 0` = só a arara.
+- A tela mostra o que está além da arara hoje, a situação (`Aguardando CD`, `Separar hoje`…) e
+  imprime o mapa para etiquetar.
 
 ### 2.5 Rateio do CD — "quem vai zerar primeiro"
 Só entra quando Σ necessidade > saldo do CD. A peça vai, uma a uma, para a loja com menos dias
 de cobertura `(estoque + já alocado) ÷ venda diária`. Loja sem venda prevista fica por último.
 Garante **Σ Separar ≤ saldo do CD**.
+
+### 2.5.1 Atados do CD (dez/2026)
+O CD guarda cada SKU em atados de `pecas_por_atado` (5) e a sobra num atado menor (24 = 4 de 5 +
+1 de 4). Depois do rateio, a quantidade sobe para a próxima que não desfaz atado (múltiplo de 5,
+com ou sem o atado menor inteiro) se as três condições valerem: **cabe** (arara + folga da gaveta,
+já descontado o alvo dos outros tamanhos), **vende** (não passa do que a loja vende no horizonte
+do excesso) e **o CD tem** depois de atender as duas lojas. Senão sai a quantidade exata, em peças
+soltas. Nunca arredonda para baixo. Mossoró não tem teto de espaço cadastrado: lá valem só as
+duas últimas condições.
 
 ### 2.6 Excesso (recolher)
 Só é excesso o que a loja não vende no horizonte (`recolher_horizonte_dias`, default 120) —
@@ -111,12 +138,17 @@ estoque é excesso. A tela só **indica**; nada é movimentado.
 | `nivel_servico_default` | 95 | Nível de serviço do colégio sem valor próprio |
 | `aplicar_crescimento` | true | Liga o crescimento na demanda da loja (editado em Colégios e Crescimento) |
 | `recolher_horizonte_dias` | 120 | Horizonte do excesso |
+| `pecas_por_atado` | 5 | Peças por atado no CD (1 = peça solta) |
 | `lojas[loja].prazo_entrega_dias` | Natal 1 · Mossoró 2 | Dias entre separar no CD e estar na loja |
-| `lojas[loja].gavetas` | 20 | Gavetas de fundo |
-| `capacidade_gaveta` | `_padrao: 50` | Peças por gaveta, por super categoria |
+| `exposicao_maxima` | 3 | Até quanto a arara expande por tamanho quando a gaveta não cobriu |
+| `lojas[loja].gavetas` | Natal 46 · Mossoró sem teto | Gavetas de fundo |
+| `capacidade_gaveta` | `_padrao: 50` | Peças por gaveta INTEIRA, por super categoria |
+| `meia_gaveta` | `[]` | Super categorias cujo modelo ocupa meia gaveta |
+| `so_arara` | `{}` | `{super categoria: peças por tamanho}` que não usa gaveta |
+| `mapa_gavetas` | `{}` | `{loja: [modelos com gaveta]}` salvo na Logística |
 | `sortimento` | `{}` | `{loja: [colégios]}` |
 
-`lojas`, `capacidade_gaveta` e `sortimento` são coleções substituídas inteiras no merge
+`lojas`, `capacidade_gaveta`, `sortimento`, `so_arara` e `mapa_gavetas` são coleções substituídas inteiras no merge
 (`CAMINHOS_SUBSTITUICAO`). Os defaults de cobertura e prazo são ponto de partida — calibrar com
 a operação. O bloco antigo `vm.*` e `logistica.vm_padrao` não têm mais leitor; `vm` segue em
 `CHAVES_PARAMETROS` só para o que já estava gravado não se perder até a seção ser salva.
@@ -127,7 +159,10 @@ a operação. O bloco antigo `vm.*` e `logistica.vm_padrao` não têm mais leito
   por espaço) e uma fila por vez (`Separar` · `Falta no CD` · `Recolher` · `Corrigir estoque` ·
   `Tudo`), com memória de cálculo e ocupação das gavetas em expanders.
 - **Papel (`etl/relatorio_separacao.py`)** — separar: documento A4, uma página por loja,
-  agrupado por Colégio → Modelo, tamanhos lado a lado, total e caixa de conferência. Segue a
+  agrupado por Colégio → Modelo, tamanhos lado a lado, total e caixa de conferência. Cada tamanho
+  é uma caixinha: quantidade a separar em destaque | **estoque do CD** ("est:") em letra fina; com
+  até um atado, borda grossa — os nichos misturam tamanhos do mesmo modelo, e é aí que o operador
+  precisa procurar. Colunas de largura fixa. Os atados aparecem só na tela. Segue a
   loja e os filtros da tela. Imprimir (iframe que chama a impressão do navegador) ou baixar o HTML.
 
 ## 5. Em trânsito

@@ -26,6 +26,9 @@ config.yaml                 # DEFAULTS estruturais (Categoria A: IDs, situaçõe
 auth.py                     # Login Google (OIDC nativo do Streamlit) + autorização por role
 auth_store.py               # Porta de app.usuario (allowlist de acesso); PURO exceto o cache
 ui_carga.py                 # Porta ÚNICA de carregamento das páginas (spinner + rodapé de frescor)
+ui_recebimento.py           # Baixa do recebimento e Divergências da página Transferências
+ui_editor.py                # data_editor que grava cada célula na hora (Transferências)
+ui_seletor.py               # Seletor com contagem no rótulo sem perder a escolha
 ui_tabelas.py               # Padrão ÚNICO das tabelas: tipo (fila/memória/placar/editor), altura, colunas prontas, números pt-BR
 data/                       # Saídas locais opcionais (ex: Estoque_Alvo.xlsx via scripts/exportar_estoque_alvo.py), não sincronizado com Bling
 etl/
@@ -40,6 +43,7 @@ etl/
   metas.py                  # Motor PURO das metas escalonadas (níveis, cotas do vendedor, agregação)
   logistica.py              # Reposição de Loja: orquestra a fila por loja × SKU (alvo, separar, falta, excesso)
   reposicao.py              # Regras PURAS do Estoque-Alvo da loja (demanda por loja, gavetas, sortimento, rateio do CD)
+  encerramento.py           # Puro: o que falta para concluir a saída de um colégio "Encerrando"
   relatorio_separacao.py    # Puro: fila da Logística → lista de separação impressa (HTML A4)
   demanda.py                 # Motor único de demanda por SKU × Colégio × Mês (sazonalidade, crescimento, janela de cobertura) — usado por fabrica.py e planejamento.py
   fabrica.py                # Sugestão tática de produção por SKU (PCP)
@@ -55,14 +59,20 @@ pedidos/                    # Domínio TRANSACIONAL de Pedidos de Compra (etl/ s
   integracoes/
     repositorio.py          # app.integracao (credenciais/tokens OAuth) + app.integracao_evento (auditoria)
     oauth.py                # Fluxo OAuth2 genérico Bling/Olist (httpx injetável; state no banco)
+    bling_estoque.py        # Saldos ao vivo e POST /estoques (recusado × indisponível × incerto)
     bling.py                # Cliente API v3 Bling — POST /pedidos/compras (payload PURO + HTTP)
     olist.py                # Cliente API v3 Olist/Tiny — POST /pedidos + mapeamento SKU→id
+transferencias/             # Transferências entre depósitos (schema app + lançamento no Bling)
+  regras.py                 # Puro: estados, quantidade efetiva, diferenças, reserva (movimentos)
+  lancador.py               # Caso de uso: saída + entrada por SKU no Bling, retomável
+  repositorio.py            # Porta de app.transferencia/_item (herda GatewayApp de pedidos/repositorio)
 pages/
   0_Home.py                 # Tela inicial / status do sistema
   1_Daily.py                # Dashboard Comercial — metas, reunião do dia, vendedores, colégios, fila/falta, análise livre
   2_Logistica.py            # Reposição de Loja — filas (separar / falta no CD / recolher) + relatório de separação impresso
   3_Fabrica.py              # "Simulador de Produção" — PCP tático (Sugestão por SKU) + planejamento anual (Visão Geral/rodadas), ambos usando etl/demanda.py como base comum; botão admin "Congelar rodada" → pedidos/
   4_Pedidos.py              # (Admin) Pedidos de Compra — rodadas congeladas, rascunhos, edição, PRONTO, emissão Bling+Olist
+  6_Transferencias.py       # Transferências: ajustar, separar, conferir, finalizar
   5_Configuracoes.py        # (Admin) 7 seções por decisão: Comercial, Reposição, Produção, Colégios e Crescimento, Integrações, Usuários, Sistema
 scripts/                    # Utilitários de linha de comando (rodar da raiz: python scripts/<nome>.py)
   exportar_estoque_alvo.py  # Exporta data/Estoque_Alvo.xlsx (fila integral da Reposição de Loja)
@@ -496,14 +506,26 @@ Separar            = max(Alvo − estoque da loja, 0), rateado pelo saldo do CD
   (colégio com 30+ peças na loja em 12 meses) e a tela avisa. Produto sem colégio fica onde
   a loja o vende. Só produto com demanda na rede ganha a exposição mínima (o Bling mantém
   produto morto como ativo).
-- **Espaço**: `reposicao.lojas[loja].gavetas` × `reposicao.capacidade_gaveta[super_categoria]`.
-  Modelo = SKU pai (`pedidos.grade.identificar`); as gavetas vão para os modelos com mais
-  fundo (`alvo ideal − exposição`), um campeão pode levar mais de uma. `gavetas` AUSENTE =
-  sem teto; `0` = só a arara. No pico, Natal fica com ~300 SKUs `LimitadoPorEspaco` com 20
-  gavetas — é o esperado, sinaliza dependência de reposição diária.
+- **Espaço (dez/2026) — duas decisões separadas.** *Quem tem gaveta*: o mapa da loja,
+  UMA vaga por modelo (SKU pai) para quem mais vende na ALTA (`sugerir_mapa` sobre
+  `DemandaAlta`), anual e independente de CD e calendário — gaveta vazia segue reservada.
+  Salvo na Logística (admin, via `config_store`) em `reposicao.mapa_gavetas = {loja:
+  [modelos]}`; a PRESENÇA da chave é o que vale (lista vazia ≠ nunca confirmado) e, salvo,
+  ele manda. **Não volte a distribuir pela venda dos próximos dias** (trocava dezenas de
+  donos por mês). *Quanto vai dentro*: o alvo do dia, até a capacidade da vaga. Vaga por
+  super categoria: inteira, meia (`meia_gaveta`) ou nenhuma (`so_arara = {tipo: peças por
+  tamanho}`, ex.: Moletom). Arara de `exposicao_minima` (2) a `exposicao_maxima` (3), a 3ª
+  só para o que a gaveta não cobriu. `gavetas` AUSENTE = sem teto (Mossoró até a fase 2);
+  `0` = só a arara. `logistica.mapa_de_gavetas` recebe a fila INTEIRA (filtro não muda
+  gaveta); o editor é validado por `config_edicao.aplicar_edicao_mapa`.
 - **Rateio "quem zera primeiro"** (`ratear_cd`): só quando o CD não cobre as lojas; peça a
   peça pela menor cobertura em dias. Invariante com teste: **Σ Separar ≤ saldo do CD** (o
   motor antigo prometia o mesmo estoque às duas lojas).
+- **Atados** (`separar_em_atados`, `pecas_por_atado` = 5): o CD guarda atados de 5 + um menor
+  com a sobra. Depois do rateio, Separar SOBE até fechar atado (ou levar o menor inteiro) só
+  se couber na arara/gaveta sem tomar o alvo de outro tamanho, se a loja vender no horizonte e
+  se o CD tiver saldo; senão sai o exato, solto — nunca desce. `Separar` pode passar da
+  `Necessidade`; `Alvo` não muda. Colunas `Atados` (texto) e `DesfazAtado`.
 - **Excesso** só conta o que a loja não vende em `recolher_horizonte_dias` (120). A tela
   indica; nada é movimentado.
 - **Saldo negativo** (loja ou CD) → `Corrigir estoque`, sem sugestão.
@@ -513,12 +535,51 @@ Separar            = max(Alvo − estoque da loja, 0), rateado pelo saldo do CD
   `docs/requisitos/posicao-estoque-on-order.md`.
 - **Tela × papel**: a tela decide (KPIs + uma fila por vez em `segmented_control`); o papel
   separa (`etl/relatorio_separacao.py` → HTML A4 por loja, Colégio → Modelo, tamanhos lado a
-  lado). Imprimir = `st.iframe` de 1 px com o documento que chama `window.print()`; segue a
+  lado: quantidade em destaque | `est:` do CD; pouco saldo = borda grossa, sem cor (impressão
+  P&B); colunas de largura fixa; os atados ficam só na tela). Imprimir = `st.iframe` de 1 px com o documento que chama `window.print()`; segue a
   loja e os filtros da tela. O cache da página leva o DIA na chave (o alvo depende do calendário).
 - **Parâmetros legados**: `vm.*` e `logistica.vm_padrao` não têm leitor. `vm` segue em
   `CHAVES_PARAMETROS` só para trafegar o que já estava gravado; o primeiro "Salvar" da
   seção Reposição o remove (`_fechar_reposicao`). `reposicao.parametros(config)` é o ponto
   único de leitura (com fallback para `vm.nivel_servico_default`/`aplicar_crescimento`).
+
+## Transferências (transferencias/ + pages/6_Transferencias.py)
+
+Spec: `docs/requisitos/transferencias.md`. Nasce na Logística ("Gerar transferência", uma por loja).
+- **Estados:** RASCUNHO → EM_SEPARACAO → SEPARADA → LANCANDO → FINALIZADA (CANCELADA até SEPARADA), por
+  compare-and-swap. `quantidade_pedida` só muda em RASCUNHO e `quantidade_separada` só em EM_SEPARACAO
+  (trigger do DDL 011). `quantidade_separada` nula = igual à pedida: use `regras.quantidade_efetiva`.
+- **Reserva:** `repositorio.movimentos(lido_em)` → `(saindo, chegando)` → `processar_logistica(
+  movimentos=...)`. É lida SEM cache e entra na cache key da Logística. `EstoqueCentral` já sai
+  descontado. Finalizada segue contando até o espelho ter 90 min de folga (`ATRASO_ESPELHO`).
+- **Lançar no Bling** (`lancador.lancar`): `POST /estoques` não é idempotente e não se apaga. A perna é
+  reclamada (PENDENTE → ENVIANDO) ANTES do envio; `LancamentoIncerto` (timeout/5xx) fica em ENVIANDO e só
+  uma pessoa resolve na tela — **nunca reenvie sozinho**. Só 429 é repetido. Vão 3 SKUs em paralelo
+  (`SIMULTANEOS`) com freio de 3 envios/s; `progresso` só na thread principal e entre SKUs: o
+  Streamlit interrompe o script em chamada de tela. Operação `B` (balanço) é proibida: sobrescreve saldo.
+- **Recebimento e divergências** (DDL 012): `recebimento` PENDENTE → RECEBIDA é gestão interna. Diferença vira
+  `app.transferencia_pendencia`; `repo.resolver` aplica a decisão e cria o AJUSTE (ou PERDA, que só tem
+  saída: use `regras.pernas(t)`, nunca `PERNAS` direto) já SEPARADA, para lançar pelo mesmo caminho. "Trocada"
+  = FALTOU + SOBROU. Cancelar o ajuste reabre a pendência (trigger). Perfil `loja` só vê A receber.
+- **Tela:** lista → trilha → botões → tabela. `ui_editor.editor_autosalvo` grava por célula: o DataFrame-base fica
+  congelado (mudá-lo apaga a edição) e `tudo_salvo()` trava o avanço se a gravação falhou. O lançamento roda em
+  `st.dialog`. `st.iframe` de impressão vai FORA da linha de botões. A loja confere pela folha
+  (`relatorio_separacao.montar_conferencia_html`) e a digitação fica em `recebimento_rascunho` até confirmar.
+- Sem o DDL 011 a Logística funciona sem o botão e a página responde `MigracaoPendente`.
+- **Seletor cujo rótulo muda** (contagem, status) perde a escolha no Streamlit: use
+  `ui_seletor.seletor_com_contagem` ou versione a `key` como na 6_Transferencias. O AppTest não pega.
+
+## Colégio encerrando (etl/encerramento.py)
+
+`colegios[COL].encerrando = True` (coluna **Situação** em Colégios e Crescimento → Por
+colégio) tira o colégio de linha. Ponto único: `demanda.colegios_encerrando(config)`.
+- `calcular_demanda_mensal_por_sku` **omite** o SKU (não grava demanda 0): com linha na
+  projeção, o order-up-to pediria produção para cobrir saldo negativo/backlog.
+- `reposicao.sortimento_efetivo` o tira de toda loja, mesmo cadastrado → tudo vira Recolher;
+  `logistica.modelos_encerrando` (lê o cadastro, não a fila) libera a gaveta no mapa.
+- **Desativar no Bling é o ÚLTIMO passo**: inativo some do loader e o saldo da loja sumiria
+  junto. `resumo_encerramento` só libera com lojas + CD zerados e sem saldo negativo;
+  pedidos do Hub só avisam (EMITIDO já recebido nunca sai desse status).
 
 ## Tabelas (ui_tabelas.py)
 
@@ -792,7 +853,7 @@ Depois de emitido o pedido ainda pode ser **alterado** ou **cancelado** pela
 - Alterar a estrutura de retorno de `loader.py::carregar_dados()` (quebra todas as páginas)
 - Renomear colunas dos DataFrames
 - Adicionar dependências ao `requirements.txt`
-- Escrever no Supabase fora das portas: `pedidos/repositorio.py` (pedidos), `pedidos/integracoes/repositorio.py` (integrações/tokens), `etl/config_store.py` (parâmetros) e `auth_store.py` (usuários/allowlist); o schema `public` é read-only SEMPRE
+- Escrever no Supabase fora das portas: `pedidos/repositorio.py` (pedidos), `pedidos/integracoes/repositorio.py` (integrações/tokens), `transferencias/repositorio.py` (transferências), `etl/config_store.py` (parâmetros) e `auth_store.py` (usuários/allowlist); o schema `public` é read-only SEMPRE
 - Alterar o DDL do schema `app` sem criar um novo arquivo numerado em `docs/sql/` (migrations versionadas; aplicadas por `python scripts/migrar.py aplicar`, que registra no ledger `app.schema_migrations`)
 
 ---
