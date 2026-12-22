@@ -35,6 +35,7 @@ etl/
                             # carregar_config() = ponto ÚNICO de leitura de config (yaml ← app.parametros)
   config_store.py           # Persistência dos parâmetros no Supabase (app.parametros + historico); deep_merge/extrair_parametros
   config_edicao.py          # Regras PURAS de escrita dos editores de Colégios (só vira override o que foi digitado)
+  loja_trocada.py           # Puro: vendas registradas na loja errada (aviso, decisão do admin, regra de contar ou não na meta)
   daily.py                  # Comercial: monta detalhado + metas por Loja e por Vendedor (aceita `competencia`)
   metas.py                  # Motor PURO das metas escalonadas (níveis, cotas do vendedor, agregação)
   logistica.py              # Reposição de Loja: orquestra a fila por loja × SKU (alvo, separar, falta, excesso)
@@ -183,14 +184,15 @@ Meta comercial em **três níveis** (Prata < Ouro < Diamante) por **loja × mês
   conta para a meta PESSOAL dele ("venda é venda").
 - **Tela do Daily (dez/2026):** filtros numa linha só (Competência · Lojas ·
   Colégio, sem rótulo em cima); seções em `st.container(border=True)` com o título
-  dentro, na ordem Metas → Reunião do dia → Vendedores → Colégios → Para resolver
+  dentro, na ordem Meta de hoje → Metas → Reunião do dia → Vendedores → Colégios → Para resolver
   agora → Análise livre. **Vendedores fica SEM o retângulo** (os cards já são
   caixas — caixa dentro de caixa só somava margem). Card do vendedor: ritmo
   (nível projetado) grande no canto, `st.metric` com `chart_data` e `ontem`
   (`delta_color="primary"`), régua 🥈🥇💎 nas metas DELE com a projeção pontilhada,
   "Próximo: falta R$" + "Por dia: 🥈 R$ · 💎 R$ · média atual R$" (`Media Dia` do
   ETL) e ▲▼ contra a loja dele. O ritmo fica AO LADO do "Vendido no mês" (no
-  cabeçalho sozinho deixava um vão). **Cadastro × venda:** `daily.sinais_de_janela`
+  cabeçalho sozinho deixava um vão). Fundo do card = tom pastel do ritmo (`TOM_RITMO`,
+  cores dos níveis; parado/sem meta fica neutro). **Cadastro × venda:** `daily.sinais_de_janela`
   (puro) avisa no card quem teve a 1ª venda depois de 3+ dias de loja sem
   `inicio` cadastrado e quem está 3+ dias de loja sem vender sem `fim` (ritmo
   vira ⏸️ e a régua perde a projeção); o ETL expõe `Inicio Dia`/`Fim Dia`.
@@ -200,6 +202,19 @@ Meta comercial em **três níveis** (Prata < Ouro < Diamante) por **loja × mês
   "pendência antiga no Bling" à parte (encomenda especial vive na loja Encomendas). Card e mapa colégio × vendedor usam a venda na
   REDE ("venda é venda"). Cor por loja fixa pela ordem do cadastro (`COR_LOJA`).
   Texto markdown com R$ usa `_brl_md` (dois cifrões na linha viram LaTeX).
+- **Venda registrada na loja errada** (`etl/loja_trocada.py`, puro): o admin confirma no
+  Daily e o pedido passa a ser lido na loja certa (`Loja Bling` guarda a do Bling, que não
+  muda). Regra do gestor: por padrão **aparece mas NÃO conta** para a meta da loja nem do
+  vendedor (`daily.loja_trocada.conta_na_meta`, chave na própria tela, vale para todos).
+  Todo número comparado com meta filtra `~Fora da Meta` (`vendas_comp`,
+  `vendas_comp_rede`, `Vendido` do ETL; o valor volta em `Fora Meta`); colégios e análise
+  livre incluem. **Vendedor errado** (loja certa, nome errado): conta para a
+  loja e para nenhum vendedor (`VendedorID` = `ID_SEM_DONO`). O aviso nunca corrige sozinho. Corrigido no Bling, a decisão perde o efeito. Grava por
+  `RepositorioParametros.atualizar_chave` (relê o banco antes), nunca pelo config em cache.
+- **Relógio do Daily:** use `metas.agora_na_loja()` e `ui_carga.hora_local()` — o servidor
+  do Cloud é UTC e às 21h já está em amanhã. Hoje só é dia FECHADO quando o dado foi LIDO
+  30 min depois de a loja fechar (`metas.dia_encerrado`; 17h na semana, 16h no sábado,
+  `daily.calendario.fechamento`).
 - **"Como o mês está andando"** (seção Metas): Dia a dia × Acumulado. O Dia a dia é
   UM gráfico de faturamento (eixo único — o eixo duplo foi recusado de novo),
   valor escrito na barra, peças embaixo da data, semanas seg–sáb em faixas
@@ -211,7 +226,7 @@ Meta comercial em **três níveis** (Prata < Ouro < Diamante) por **loja × mês
   recarga (4+ pedidos no mesmo minuto). O "dia típico" do gráfico por hora é
   PERFIL (fração do dia), não R$ — R$ misturaria baixa e pico.
   Só compara dias do mesmo horário de funcionamento (`metas.inicio_do_horario`;
-  o sábado virou dia inteiro em 15/12/2026).
+  o sábado virou dia inteiro em 16/12/2026).
 - **PA na prática:** `daily.indicadores_pa` (% 1 peça, % conjunto cima+baixo
   pela super categoria — `daily.conjunto(config)`); o `df_detalhado` traz
   `Tem Cima`/`Tem Baixo` por pedido. A falta de produto do Daily é a fila da

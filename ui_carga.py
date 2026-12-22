@@ -42,6 +42,13 @@ def intervalo_releitura(config: dict, agora) -> pd.Timedelta:
         minutes=MINUTOS_RELEITURA_ALTA if alta else MINUTOS_RELEITURA_BAIXA)
 
 
+def hora_local(quando) -> pd.Timestamp:
+    """O instante da leitura (relógio do servidor) na hora de Natal/Mossoró. O
+    Cloud roda em UTC: sem isto a tela dizia "Dados das 19:50" às 16:50."""
+    from etl.metas import agora_na_loja
+    return pd.Timestamp(agora_na_loja()) - (pd.Timestamp.now() - pd.Timestamp(quando))
+
+
 def dados_vencidos(carregado_em, agora, intervalo: pd.Timedelta) -> bool:
     """True se a leitura passou da idade máxima. Sem instante = não vence
     (não há como medir; o TTL do loader segue valendo)."""
@@ -122,6 +129,7 @@ def rodape_frescor(dados: dict, config: dict | None = None) -> None:
 
     intervalo = (intervalo_releitura(config, quando) if config is not None
                  else pd.Timedelta(minutes=MINUTOS_RELEITURA_BAIXA))
+    quando = hora_local(quando)
     col_txt, col_btn = st.columns([5, 1])
     with col_txt:
         st.caption(
