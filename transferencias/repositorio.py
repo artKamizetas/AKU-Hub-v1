@@ -16,6 +16,7 @@ from transferencias import regras
 
 TAB = "transferencia"
 TAB_ITEM = "transferencia_item"
+TAB_PEND = "transferencia_pendencia"          # DDL 012
 _MSG_DDL = ("Transferências exigem a migração docs/sql/011_app_transferencia.sql — rode "
             "`python scripts/migrar.py aplicar`.")
 _LOTE_IDS = 100
@@ -37,7 +38,7 @@ class RepositorioTransferencias(GatewayApp):
     # ---- leitura ----
     def listar(self, limite: int = 60) -> list:
         """
-        Cabeçalhos das abertas (TODAS) e das `limite` mais recentes, da mais nova
+        Cabeçalhos das abertas e das que esperam recebimento (TODAS) e das `limite` mais recentes, da mais nova
         para a mais antiga. As abertas vêm à parte: nenhuma reserva pode se perder
         porque o histórico cresceu.
         """
@@ -45,11 +46,18 @@ class RepositorioTransferencias(GatewayApp):
             por_id = {t["id"]: t for t in self._recentes(limite)}
             for t in self._selecionar_in(TAB, "status", list(regras.ABERTAS)):
                 por_id[t["id"]] = t
+            if any("recebimento" in t for t in por_id.values()):        # DDL 012 aplicado
+                for t in self._selecionar(TAB, {"status": regras.FINALIZADA,
+                                                "recebimento": regras.RECEBER}):
+                    por_id[t["id"]] = t
         except Exception as exc:
             if _e_tabela_ausente(exc):
                 raise MigracaoPendente(_MSG_DDL) from exc
             raise
         return sorted(por_id.values(), key=lambda t: -int(t["numero"]))
+
+    def obter(self, ids: list) -> list:
+        return self._selecionar_in(TAB, "id", ids) if ids else []
 
     def listar_itens(self, ids: list) -> list:
         return self._selecionar_in(TAB_ITEM, "transferencia_id", ids) if ids else []
@@ -60,14 +68,25 @@ class RepositorioTransferencias(GatewayApp):
         return regras.movimentos(validas, self.listar_itens([t["id"] for t in validas]), lido_em)
 
     # ---- escrita ----
-    def criar(self, origem: dict, destino: dict, itens: list, usuario: str) -> dict:
-        """`origem`/`destino` = {nome, deposito_id}. Falhou nos itens → apaga o cabeçalho."""
-        if not itens:
+    def criar(self, origem: dict, destino: dict, itens: list, usuario: str,
+              tipo: str = regras.REPOSICAO, vinculo_id: str = None) -> dict:
+        """
+        `origem`/`destino` = {nome, deposito_id}. Falhou nos itens → apaga o cabeçalho.
+        Só a AVULSA nasce vazia (os produtos são incluídos na tela).
+        """
+        if not itens and tipo != regras.AVULSA:
             raise ValueError("Nada a transferir.")
+        if str(origem["deposito_id"]) == str(destino["deposito_id"]):
+            raise ValueError("Origem e destino são o mesmo depósito.")
+        extra = {} if tipo == regras.REPOSICAO else {"tipo": tipo, "vinculo_id": vinculo_id}
+        if tipo in regras.DE_DIVERGENCIA:
+            extra["recebimento"] = regras.NAO_SE_APLICA
         cab = self._inserir(TAB, {
             "origem": origem["nome"], "origem_deposito_id": str(origem["deposito_id"]),
             "destino": destino["nome"], "destino_deposito_id": str(destino["deposito_id"]),
-            "criado_por": usuario, "atualizado_por": usuario})[0]
+            "criado_por": usuario, "atualizado_por": usuario, **extra})[0]
+        if not itens:
+            return cab
         try:
             self._inserir(TAB_ITEM, [{**{c: i[c] for c in regras.COLS_ITEM},
                                       "transferencia_id": cab["id"]} for i in itens])
@@ -118,6 +137,78 @@ class RepositorioTransferencias(GatewayApp):
             valores.update(finalizada_em=agora, finalizada_por=usuario)
         return bool(self._atualizar(TAB, {"id": transferencia_id, "status": de}, valores))
 
+
+    # ---- recebimento e divergências ----
+    def listar_pendencias(self) -> list:
+        """Divergências esperando decisão. Sem o DDL 012: nenhuma."""
+        try:
+            return sorted(self._selecionar(TAB_PEND, {"status": "ABERTA"}),
+                          key=lambda p: (p["transferencia_id"], p["sku"], p["motivo"]))
+        except Exception as exc:
+            if _e_tabela_ausente(exc):
+                return []
+            raise
+
+    def receber(self, t: dict, pendencias: list, usuario: str, obs: str = "") -> bool:
+        """
+        Confirma o recebimento e grava as divergências. False = outra pessoa já
+        confirmou. Falhou ao gravar as divergências → o recebimento é desfeito.
+        """
+        ok = self._atualizar(
+            TAB, {"id": t["id"], "status": regras.FINALIZADA, "recebimento": regras.RECEBER},
+            {"recebimento": regras.RECEBIDA, "recebida_em": _agora_iso(), "recebida_por": usuario,
+             "recebimento_obs": obs.strip() or None, "recebimento_rascunho": None})
+        if not ok:
+            return False
+        if pendencias:
+            try:
+                self._inserir(TAB_PEND, [{**p, "transferencia_id": t["id"], "criado_por": usuario}
+                                         for p in pendencias])
+            except Exception:
+                self._atualizar(TAB, {"id": t["id"]}, {
+                    "recebimento": regras.RECEBER, "recebida_em": None, "recebida_por": None})
+                raise
+        return True
+
+    def salvar_rascunho_recebimento(self, transferencia_id: str, rascunho: dict) -> None:
+        """O que a loja já digitou: {"linhas": {item: {recebida, defeito}}, "extras": [...]}."""
+        if not self._atualizar(TAB, {"id": transferencia_id, "recebimento": regras.RECEBER},
+                               {"recebimento_rascunho": rascunho}):
+            raise RuntimeError("Este recebimento já foi confirmado. Recarregue a página.")
+
+    def resolver(self, t: dict, pendencias: list, resolucao: str, usuario: str) -> dict:
+        """
+        Aplica UMA decisão a pendências da transferência `t`. Cada pendência é
+        reclamada por compare-and-swap: duas pessoas nunca geram dois ajustes.
+        Retorna o ajuste criado (SEPARADA, falta lançar no Bling) ou {}.
+        """
+        minhas = [p for p in pendencias if self._atualizar(
+            TAB_PEND, {"id": p["id"], "status": "ABERTA"},
+            {"status": "RESOLVIDA", "resolucao": resolucao, "resolvida_em": _agora_iso(),
+             "resolvida_por": usuario})]
+        plano = regras.ajuste(t, resolucao)
+        if not minhas or not plano:
+            return {}
+        origem, destino, tipo = plano
+        cab = None
+        try:
+            cab = self.criar(origem, destino, [
+                {**p, "origem_item": "MANUAL", "quantidade_sugerida": 0,
+                 "quantidade_pedida": p["quantidade"], "estoque_origem": None} for p in minhas],
+                usuario, tipo, t["id"])
+            for p in minhas:
+                self._atualizar(TAB_PEND, {"id": p["id"]}, {"ajuste_id": cab["id"]})
+            for de, para in ((regras.RASCUNHO, regras.EM_SEPARACAO), (regras.EM_SEPARACAO, regras.SEPARADA)):
+                self.transicionar(cab["id"], de, para, usuario)
+        except Exception:
+            for p in minhas:
+                self._atualizar(TAB_PEND, {"id": p["id"]}, {
+                    "status": "ABERTA", "resolucao": None, "resolvida_em": None,
+                    "resolvida_por": None, "ajuste_id": None})
+            if cab:
+                self._deletar(TAB, {"id": cab["id"]})
+            raise
+        return cab
 
     # ---- lançamento no Bling (cada passo é compare-and-swap) ----
     def reclamar_perna(self, item_id: str, perna: str) -> bool:

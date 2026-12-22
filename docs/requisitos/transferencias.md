@@ -1,8 +1,8 @@
 # Transferências entre depósitos
 
-**Status (22/12/2026):** entregas 1 (gerar, salvar, reservar, conferir) e 2 (lançar no Bling)
-implementadas; teste real de 1 peça, ida e volta, feito no mesmo dia. A conferência na loja (entrega 3)
-ainda não existe.
+**Status (22/12/2026):** entregas 1 (gerar, salvar, reservar, conferir) e 2 (lançar no Bling, com teste
+real de 1 peça, ida e volta) em produção. Entrega 3 (recebimento, divergências, recolhimento e
+transferência entre lojas) implementada; exige o DDL 012.
 
 ## Fluxo
 
@@ -27,7 +27,7 @@ RASCUNHO, EM SEPARAÇÃO e SEPARADA podem ser canceladas; SEPARADA volta para EM
 ## Decisões do Diogo (22/12/2026)
 1. O Bling é movimentado quando o **CD finaliza**. O ok da loja é só gestão interna.
 2. Finalizam admin, supervisor e estoque.
-3. A loja confere o recebimento e sinaliza divergência; o Hub trata (proposta abaixo).
+3. A loja confere o recebimento e sinaliza divergência; o Hub trata (tabela da entrega 3, aprovada).
 4. Pode haver mais de uma transferência aberta por loja.
 
 ## Entrega 2: finalizar no Bling
@@ -56,31 +56,51 @@ Como funciona (`transferencias/lancador.py`):
 | sem conexão, 401, 403, limite | não lançou | para; nada fica em dúvida |
 | tempo esgotado, 5xx | **pode** ter lançado | não reenvia; a pessoa confere no Bling e responde "Está" ou "Não está" |
 
-Observação de cada lançamento: `Transferência T-0012: CD → Natal`. Vai sem preço nem custo.
+Observação de cada lançamento: `Transferência T-0012: CD → Natal (Diogo)`, com o primeiro
+nome de quem finalizou. Vai sem preço nem custo.
 **Teste real (22/12/2026, SES015CAMDIA-P, T-0001 e T-0002):** CD 183 → 182 → 183, Mossoró 0 → 1 → 0, custo
 do produto inalterado (33,20). Medido em série: 2,6 s por SKU (envio 0,75 s, cada gravação 0,28 s). Por isso
 vão 3 SKUs ao mesmo tempo, com freio de 3 envios/s: estimativa de ~2min40 para 160 SKUs (simulada; o envio
 simultâneo ainda não rodou contra o Bling real).
 
-## Entrega 3: recebimento na loja (PROPOSTA, a validar)
-A loja abre a transferência finalizada e confirma. Já vem tudo igual ao enviado; digita-se só o que
-chegou diferente, com o motivo. Sem diferença = **Recebida**. Com diferença, cada SKU vira uma
-**pendência**, que o CD ou o gestor encerra com uma destas saídas:
+## Entrega 3: recebimento e divergências
+A loja confere na **folha impressa** (Imprimir folha de conferência: enviado + espaço para anotar) e dá baixa
+no computador, em **A receber**: já vem tudo igual ao enviado e ela digita só o que
+chegou diferente (Chegou, Defeito, produto fora da lista). É gestão interna, o Bling não muda. Cada
+diferença vira uma pendência na aba **Divergências** (com aviso na Logística), que outra pessoa decide:
 
-| O que houve | Saída | Efeito no Bling |
+| Motivo | Decisão | Ajuste no Bling |
 |---|---|---|
-| Faltou e a peça está no CD | "Ficou no CD" | devolve loja → CD |
-| Faltou e ninguém achou | "Perda" (só admin/supervisor) | baixa na loja |
-| Veio a mais | "Enviada a mais" | CD → loja da sobra |
-| Tamanho ou modelo trocado | "Trocada" | devolve o que não veio + envia o que veio |
-| Chegou com defeito | "Defeito" | loja → depósito Peças com defeito |
+| Faltou | Não saiu da origem | devolve destino → origem |
+| Faltou | Perda (só admin/supervisor) | só a saída do destino |
+| Veio a mais | Veio mesmo a mais | origem → destino da sobra |
+| Com defeito | Mover | destino → depósito Peças com defeito |
+| qualquer | Contagem errada | nada |
 
-Regras: nada se ajusta sozinho (a loja sinaliza, outra pessoa decide); todo ajuste nasce ligado à
-transferência original; pendência aberta aparece na Logística até ser encerrada. Também entram aqui o
-recolhimento loja → CD e a transferência entre lojas.
+- **Trocada** não é um motivo: é um Faltou (o esperado) mais um Veio a mais (o que veio), cada um com a sua
+  decisão. O efeito no Bling é o mesmo.
+- O ajuste é uma transferência comum (`tipo` AJUSTE ou PERDA, ligada por `vinculo_id`) que nasce SEPARADA:
+  usa o mesmo "Finalizar no Bling", com a mesma conferência de saldo. A mesma decisão em vários SKUs vira um
+  ajuste só. Ajuste não volta para a loja receber.
+- Ajuste cancelado reabre a divergência (trigger do DDL 012). Cada pendência é reclamada por
+  compare-and-swap: duas pessoas não geram dois ajustes.
+- Perfil **loja**: só vê a aba A receber. Não está preso a uma loja; vê as transferências de todas.
+
+## Tela
+
+Lista no topo (número, trajeto, próximo passo e de quem, peças, parada há quanto tempo) → a escolhida abre
+embaixo: trilha das etapas, botões, tabela. Finalizada continua em *Em andamento* até a loja confirmar.
+Quantidade digitada é gravada na hora, célula a célula (`ui_editor.py`; a do recebimento em
+`recebimento_rascunho`): dá para sair e voltar. O lançamento roda numa janela por cima da tela, para a barra
+ficar sempre à vista.
+
+**Recolhimento** (loja → CD): botão na fila Recolher da Logística, com os filtros da tela. **Nova
+transferência**: de qualquer depósito para qualquer outro; nasce vazia e os produtos são incluídos na tela.
+As duas seguem o mesmo fluxo, e quem recebe confirma.
 
 ## Código
 `transferencias/regras.py` (puro), `transferencias/repositorio.py` (única porta de escrita),
 `transferencias/lancador.py`, `pedidos/integracoes/bling_estoque.py` (cliente),
-`pages/6_Transferencias.py`, `processar_logistica(movimentos=...)`, `docs/sql/011_app_transferencia.sql`,
+`pages/6_Transferencias.py`, `processar_logistica(movimentos=...)`, `ui_recebimento.py`, `ui_editor.py`,
+`docs/sql/011_app_transferencia.sql`, `docs/sql/012_app_transferencia_recebimento.sql`,
 `tests/test_transferencias.py`.
