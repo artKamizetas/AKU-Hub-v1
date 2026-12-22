@@ -96,12 +96,12 @@ def _tamanho_html(tamanho, qtd: int, no_cd, pouco: int) -> str:
             f'{html.escape(str(tamanho))}<span class="qtd">{qtd}</span></span>{estoque}</span>')
 
 
-def _secao_loja(loja: str, linhas: list, data_texto: str, pouco: int) -> str:
+def _secao_loja(loja: str, linhas: list, data_texto: str, pouco: int, codigo: str = "") -> str:
     total = sum(l["total"] for l in linhas)
     partes = [
         "<section>",
         "<header>",
-        f"<h1>Separação — {html.escape(str(loja))}</h1>",
+        f"<h1>Separação{' ' + html.escape(codigo) if codigo else ''} — {html.escape(str(loja))}</h1>",
         f'<div class="resumo">{html.escape(data_texto)}<br>'
         f"<b>{total}</b> peças · {len(linhas)} modelos</div>",
         "</header>",
@@ -137,11 +137,12 @@ def _secao_loja(loja: str, linhas: list, data_texto: str, pouco: int) -> str:
 
 
 def montar_html(df: pd.DataFrame, data=None, imprimir_ao_abrir: bool = False,
-                pouco: int = 5) -> str:
+                pouco: int = 5, codigo: str = "") -> str:
     """
     Documento HTML (A4, CSS de impressão) da separação. Uma página por loja.
     `imprimir_ao_abrir=True` chama o diálogo de impressão do navegador ao carregar.
     `pouco`: saldo do CD até o qual o tamanho sai destacado (a página passa um atado).
+    `codigo`: número da transferência no título (ex.: "T-0012").
     """
     data_texto = pd.Timestamp.now() if data is None else pd.Timestamp(data)
     data_texto = data_texto.strftime("%d/%m/%Y %H:%M")
@@ -149,7 +150,7 @@ def montar_html(df: pd.DataFrame, data=None, imprimir_ao_abrir: bool = False,
 
     corpo = []
     for loja in dict.fromkeys(l["loja"] for l in linhas):
-        corpo.append(_secao_loja(loja, [l for l in linhas if l["loja"] == loja], data_texto, pouco))
+        corpo.append(_secao_loja(loja, [l for l in linhas if l["loja"] == loja], data_texto, pouco, codigo))
     if not corpo:
         corpo.append(f'<p class="vazio">Nada a separar em {html.escape(data_texto)}.</p>')
 

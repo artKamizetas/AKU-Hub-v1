@@ -17,7 +17,11 @@ import pandas as pd
 from etl import config_edicao, logistica, relatorio_separacao, reposicao
 from etl.config_store import extrair_parametros, obter_repositorio_parametros
 from etl.loader import carregar_config, fingerprint_config, versao_dados
+from pedidos.repositorio import MigracaoPendente
+from transferencias import regras as regras_transf
+from transferencias.repositorio import lido_em_utc, obter_repositorio_transferencias
 from ui_carga import carregar_com_feedback, rodape_frescor
+from ui_seletor import seletor_com_contagem
 from ui_tabelas import (
     EDITOR, FILA, MEMORIA, exibir, num, padrao_tabela,
     col_sku, col_produto, col_colegio, col_tamanho, col_texto, col_pecas, col_numero,
@@ -33,19 +37,39 @@ if not dados["validacao"]["ok"]:
 
 
 @st.cache_data(show_spinner=False, max_entries=2)
-def _processar(_dados, _config, fp_config, dia, v_dados):
+def _processar(_dados, _config, _movimentos, fp_config, dia, v_dados, fp_movimentos):
     # `fp_config` e `dia` SEM underscore de propósito: são o que ENTRA na cache
     # key (os `_` ficam fora). O config faz o resultado não ficar preso ao que
     # valia antes de um "Salvar"; o dia, porque o alvo olha o calendário para
     # frente — a fila de ontem não serve hoje; `v_dados`, porque o estoque
     # relido no meio do dia tem de chegar à fila (sem ela, só no dia seguinte).
-    return logistica.processar_logistica(_dados, _config, data_hoje=dia)
+    # `fp_movimentos`: gerar ou cancelar transferência muda o que está reservado.
+    return logistica.processar_logistica(_dados, _config, data_hoje=dia, movimentos=_movimentos)
 
+
+def _ler_movimentos() -> tuple:
+    """Reservas das transferências (nunca em cache: outra pessoa pode ter gerado uma)."""
+    return obter_repositorio_transferencias().movimentos(lido_em_utc(dados.get("carregado_em")))
+
+
+def _fp(movimentos) -> str:
+    return repr([sorted(m.items()) for m in movimentos])
+
+
+transf_ok, movimentos = True, ({}, {})
+try:
+    movimentos = _ler_movimentos()
+except MigracaoPendente:
+    transf_ok = False
+except Exception as e:
+    transf_ok = False
+    st.warning("Não foi possível ler as transferências em curso: a fila abaixo **pode repetir** o "
+               f"que já está sendo separado. ({e})", icon=":material/warning:")
 
 hoje = pd.Timestamp.now().normalize()
 # Sem spinner: leva ~0,5 s e o flash gera mais ruído do que confiança.
-df = _processar(dados, config, fingerprint_config(config), hoje.strftime("%Y-%m-%d"),
-                versao_dados(dados))
+df = _processar(dados, config, movimentos, fingerprint_config(config),
+                hoje.strftime("%Y-%m-%d"), versao_dados(dados), _fp(movimentos))
 
 params = reposicao.parametros(config)
 nomes_lojas = [l["nome"] for l in config["depositos"]["lojas"]]
@@ -141,6 +165,36 @@ if len(bloqueados):
         "negativo na loja ou no CD. Corrija no Bling — a lista está em **Corrigir estoque**.",
         icon=":material/warning:")
 
+def _gerar_transferencias(fila: pd.DataFrame) -> None:
+    """Uma transferência em rascunho por loja, com o que está na fila (e nos filtros)."""
+    try:
+        # A fila pode ter alguns minutos: se alguém reservou nesse meio-tempo, não gera.
+        if _fp(_ler_movimentos()) != _fp(movimentos):
+            st.session_state["log_transf_msg"] = (
+                "warning", "Outra transferência foi gerada ou alterada enquanto esta tela estava "
+                           "aberta. A fila já foi recalculada: confira e gere de novo.")
+            st.rerun()
+        repo, criadas = obter_repositorio_transferencias(), []
+        for loja_cfg in config["depositos"]["lojas"]:
+            itens = regras_transf.itens_da_fila(fila[fila["Loja"] == loja_cfg["nome"]])
+            if itens:
+                criadas.append(repo.criar(
+                    {"nome": "CD", "deposito_id": config["depositos"]["central"]["deposito_id"]},
+                    loja_cfg, itens, identidade_atual()[1]))
+    except Exception as e:
+        st.error(f"Falha ao gerar a transferência: {e}. Confira em Transferências se alguma loja "
+                 "já foi criada.", icon=":material/error:")
+        return
+    st.session_state["tr_aberta"] = criadas[0]["id"]
+    st.session_state["tr_msg"] = ("success", "Criada: " + ", ".join(
+        f"{regras_transf.codigo(t['numero'])} ({t['destino']})" for t in criadas) + ".")
+    st.switch_page("pages/6_Transferencias.py")
+
+
+if "log_transf_msg" in st.session_state:
+    _nivel, _texto = st.session_state.pop("log_transf_msg")
+    getattr(st, _nivel)(_texto)
+
 # =================================================================
 # FILA DE TRABALHO — uma visão por vez
 # =================================================================
@@ -153,9 +207,7 @@ VISOES = {
 }
 with st.container(border=True):
     with st.container(horizontal=True, vertical_alignment="bottom"):
-        visao = st.segmented_control(
-            "Fila", list(VISOES), default="Separar", key="log_visao",
-            format_func=lambda v: f"{v} ({num(len(VISOES[v]))})") or "Separar"
+        visao = seletor_com_contagem("Fila", {v: len(f) for v, f in VISOES.items()}, "log_visao")
 
     fila = VISOES[visao]
     tem_transito = bool(df_f["EmTransito"].notna().any())
@@ -164,8 +216,14 @@ with st.container(border=True):
         with st.container(horizontal=True, vertical_alignment="center"):
             pouco = max(int(params["pecas_por_atado"] or 0), 5)       # até um atado = "tem pouco"
             documento = relatorio_separacao.montar_html(separar, data=pd.Timestamp.now(), pouco=pouco)
+            if transf_ok and st.button(
+                    "Gerar transferência", icon=":material/swap_horiz:", type="primary",
+                    disabled=len(separar) == 0,
+                    help="Cria um rascunho por loja com o que está nesta fila. As peças ficam "
+                         "reservadas e saem da próxima sugestão."):
+                _gerar_transferencias(separar)
             if st.button("Imprimir relatório de separação", icon=":material/print:",
-                         type="primary", disabled=len(separar) == 0):
+                         disabled=len(separar) == 0):
                 st.session_state["log_imprimir"] = True
             st.download_button(
                 "Baixar", data=documento, icon=":material/download:",
@@ -201,6 +259,8 @@ with st.container(border=True):
             "Tudo": ["Acao", "Separar", "Falta", "Excesso"],
         }[visao]
         evidencia = ["EstoqueLoja", "Alvo", "EstoqueCentral"]
+        if (df_f["EmTransferencia"] > 0).any():
+            evidencia.insert(1, "EmTransferencia")
         if tem_transito and visao in ("Falta no CD", "Tudo"):
             evidencia += ["EmTransito", "ChegadaPrevista"]
         evidencia += ["GiroLoja"]
@@ -227,7 +287,9 @@ with st.container(border=True):
             "MotivoExcesso": col_texto("Motivo"),
             "EstoqueLoja": col_pecas("Est. loja"),
             "Alvo": col_pecas("Alvo", ajuda="Quanto a loja deveria ter deste tamanho."),
-            "EstoqueCentral": col_pecas("Est. CD"),
+            "EmTransferencia": col_pecas("A caminho", ajuda="Já em transferência para a loja."),
+            "EstoqueCentral": col_pecas("Est. CD", ajuda="Já descontado o que está reservado em "
+                                                         "transferências."),
             "EmTransito": col_pecas("Em trânsito", ajuda="Já comprado, ainda não chegou ao CD."),
             "ChegadaPrevista": col_data("Chegada"),
             "GiroLoja": col_numero("Giro (pçs/dia)", casas=2, largura="small",

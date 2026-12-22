@@ -204,8 +204,8 @@ def obter_repositorio() -> "RepositorioPedidos":
     return RepositorioPedidos(_conn_app())
 
 
-class RepositorioPedidos:
-    """Porta de acesso ao schema `app`. Client injetado — testável com fake."""
+class GatewayApp:
+    """Acesso cru ao schema `app` (base das portas). Client injetado — testável com fake."""
 
     def __init__(self, client):
         self._client = client
@@ -261,6 +261,10 @@ class RepositorioPedidos:
         for col, val in filtros.items():
             q = q.eq(col, val)
         q.execute()
+
+
+class RepositorioPedidos(GatewayApp):
+    """Porta dos pedidos de compra (rodadas, pedidos, itens e revisões)."""
 
     # -----------------------------------------------------------------
     # Congelamento

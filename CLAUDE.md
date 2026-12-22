@@ -26,6 +26,7 @@ config.yaml                 # DEFAULTS estruturais (Categoria A: IDs, situaçõe
 auth.py                     # Login Google (OIDC nativo do Streamlit) + autorização por role
 auth_store.py               # Porta de app.usuario (allowlist de acesso); PURO exceto o cache
 ui_carga.py                 # Porta ÚNICA de carregamento das páginas (spinner + rodapé de frescor)
+ui_seletor.py               # Seletor com contagem no rótulo sem perder a escolha
 ui_tabelas.py               # Padrão ÚNICO das tabelas: tipo (fila/memória/placar/editor), altura, colunas prontas, números pt-BR
 data/                       # Saídas locais opcionais (ex: Estoque_Alvo.xlsx via scripts/exportar_estoque_alvo.py), não sincronizado com Bling
 etl/
@@ -55,14 +56,20 @@ pedidos/                    # Domínio TRANSACIONAL de Pedidos de Compra (etl/ s
   integracoes/
     repositorio.py          # app.integracao (credenciais/tokens OAuth) + app.integracao_evento (auditoria)
     oauth.py                # Fluxo OAuth2 genérico Bling/Olist (httpx injetável; state no banco)
+    bling_estoque.py        # Saldos ao vivo e POST /estoques (recusado × indisponível × incerto)
     bling.py                # Cliente API v3 Bling — POST /pedidos/compras (payload PURO + HTTP)
     olist.py                # Cliente API v3 Olist/Tiny — POST /pedidos + mapeamento SKU→id
+transferencias/             # Transferências entre depósitos (schema app + lançamento no Bling)
+  regras.py                 # Puro: estados, quantidade efetiva, diferenças, reserva (movimentos)
+  lancador.py               # Caso de uso: saída + entrada por SKU no Bling, retomável
+  repositorio.py            # Porta de app.transferencia/_item (herda GatewayApp de pedidos/repositorio)
 pages/
   0_Home.py                 # Tela inicial / status do sistema
   1_Daily.py                # Dashboard Comercial — metas, reunião do dia, vendedores, colégios, fila/falta, análise livre
   2_Logistica.py            # Reposição de Loja — filas (separar / falta no CD / recolher) + relatório de separação impresso
   3_Fabrica.py              # "Simulador de Produção" — PCP tático (Sugestão por SKU) + planejamento anual (Visão Geral/rodadas), ambos usando etl/demanda.py como base comum; botão admin "Congelar rodada" → pedidos/
   4_Pedidos.py              # (Admin) Pedidos de Compra — rodadas congeladas, rascunhos, edição, PRONTO, emissão Bling+Olist
+  6_Transferencias.py       # Transferências: ajustar, separar, conferir, finalizar
   5_Configuracoes.py        # (Admin) 7 seções por decisão: Comercial, Reposição, Produção, Colégios e Crescimento, Integrações, Usuários, Sistema
 scripts/                    # Utilitários de linha de comando (rodar da raiz: python scripts/<nome>.py)
   exportar_estoque_alvo.py  # Exporta data/Estoque_Alvo.xlsx (fila integral da Reposição de Loja)
@@ -519,6 +526,24 @@ Separar            = max(Alvo − estoque da loja, 0), rateado pelo saldo do CD
   seção Reposição o remove (`_fechar_reposicao`). `reposicao.parametros(config)` é o ponto
   único de leitura (com fallback para `vm.nivel_servico_default`/`aplicar_crescimento`).
 
+## Transferências (transferencias/ + pages/6_Transferencias.py)
+
+Spec: `docs/requisitos/transferencias.md`. Nasce na Logística ("Gerar transferência", uma por loja).
+- **Estados:** RASCUNHO → EM_SEPARACAO → SEPARADA → LANCANDO → FINALIZADA (CANCELADA até SEPARADA), por
+  compare-and-swap. `quantidade_pedida` só muda em RASCUNHO e `quantidade_separada` só em EM_SEPARACAO
+  (trigger do DDL 011). `quantidade_separada` nula = igual à pedida: use `regras.quantidade_efetiva`.
+- **Reserva:** `repositorio.movimentos(lido_em)` → `(saindo, chegando)` → `processar_logistica(
+  movimentos=...)`. É lida SEM cache e entra na cache key da Logística. `EstoqueCentral` já sai
+  descontado. Finalizada segue contando até o espelho ter 90 min de folga (`ATRASO_ESPELHO`).
+- **Lançar no Bling** (`lancador.lancar`): `POST /estoques` não é idempotente e não se apaga. A perna é
+  reclamada (PENDENTE → ENVIANDO) ANTES do envio; `LancamentoIncerto` (timeout/5xx) fica em ENVIANDO e só
+  uma pessoa resolve na tela — **nunca reenvie sozinho**. Só 429 é repetido. Vão 3 SKUs em paralelo
+  (`SIMULTANEOS`) com freio de 3 envios/s; `progresso` só na thread principal e entre SKUs: o
+  Streamlit interrompe o script em chamada de tela. Operação `B` (balanço) é proibida: sobrescreve saldo.
+- Sem o DDL 011 a Logística funciona sem o botão e a página responde `MigracaoPendente`.
+- **Seletor cujo rótulo muda** (contagem, status) perde a escolha no Streamlit: use
+  `ui_seletor.seletor_com_contagem` ou versione a `key` como na 6_Transferencias. O AppTest não pega.
+
 ## Colégio encerrando (etl/encerramento.py)
 
 `colegios[COL].encerrando = True` (coluna **Situação** em Colégios e Crescimento → Por
@@ -803,7 +828,7 @@ Depois de emitido o pedido ainda pode ser **alterado** ou **cancelado** pela
 - Alterar a estrutura de retorno de `loader.py::carregar_dados()` (quebra todas as páginas)
 - Renomear colunas dos DataFrames
 - Adicionar dependências ao `requirements.txt`
-- Escrever no Supabase fora das portas: `pedidos/repositorio.py` (pedidos), `pedidos/integracoes/repositorio.py` (integrações/tokens), `etl/config_store.py` (parâmetros) e `auth_store.py` (usuários/allowlist); o schema `public` é read-only SEMPRE
+- Escrever no Supabase fora das portas: `pedidos/repositorio.py` (pedidos), `pedidos/integracoes/repositorio.py` (integrações/tokens), `transferencias/repositorio.py` (transferências), `etl/config_store.py` (parâmetros) e `auth_store.py` (usuários/allowlist); o schema `public` é read-only SEMPRE
 - Alterar o DDL do schema `app` sem criar um novo arquivo numerado em `docs/sql/` (migrations versionadas; aplicadas por `python scripts/migrar.py aplicar`, que registra no ledger `app.schema_migrations`)
 
 ---

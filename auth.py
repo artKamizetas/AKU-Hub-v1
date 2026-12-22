@@ -28,9 +28,9 @@ from auth_store import (
 # perfil enxerga ao menos uma página).
 PAGINAS_POR_ROLE = {
     "admin": None,  # None = todas
-    "supervisor": ("Daily", "Logística"),
+    "supervisor": ("Daily", "Logística", "Transferências"),
     "vendedor": ("Página Inicial", "Daily"),
-    "estoque": ("Logística",),
+    "estoque": ("Logística", "Transferências"),
 }
 
 TTL_ALLOWLIST = 300   # 5 min, igual ao carregar_config()
