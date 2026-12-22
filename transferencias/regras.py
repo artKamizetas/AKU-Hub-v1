@@ -30,6 +30,14 @@ TRANSICOES = {
     CANCELADA: set(),
 }
 
+# Tipos. AJUSTE e PERDA nascem da decisão sobre uma divergência.
+REPOSICAO, RECOLHIMENTO, AVULSA, AJUSTE, PERDA = "REPOSICAO", "RECOLHIMENTO", "AVULSA", "AJUSTE", "PERDA"
+DE_DIVERGENCIA = (AJUSTE, PERDA)
+RECEBER, RECEBIDA, NAO_SE_APLICA = "PENDENTE", "RECEBIDA", "NAO_SE_APLICA"
+
+# Depósito do Bling para onde vai a peça com defeito
+DEPOSITO_DEFEITO = {"nome": "Peças com defeito", "deposito_id": "14887519769"}
+
 # Os dois lançamentos de cada SKU no Bling, nesta ordem
 PERNAS = ("saida", "entrada")
 PENDENTE, ENVIANDO, FEITA = "PENDENTE", "ENVIANDO", "FEITA"
@@ -53,15 +61,18 @@ def codigo(numero) -> str:
     return f"T-{int(numero):04d}"
 
 
-def itens_da_fila(fila: pd.DataFrame) -> list:
-    """Linhas de UMA loja da fila da Logística (`Separar` > 0) → itens a gravar."""
+def itens_da_fila(fila: pd.DataFrame, campo: str = "Separar", estoque: str = "EstoqueCentral") -> list:
+    """
+    Linhas de UMA loja da fila da Logística com `campo` > 0 → itens a gravar.
+    Reposição: `Separar`, do estoque do CD. Recolhimento: `Excesso`, do estoque da loja.
+    """
     return [{
         "id_produto_bling": str(l["ID_produto"]), "sku": str(l["SKU"]),
         "produto": str(l["Produto"]), "modelo": str(l["Modelo"]),
         "tamanho": str(l["Tamanho"]), "colegio": str(l["Colegio"] or ""),
-        "origem_item": "SUGESTAO", "quantidade_sugerida": int(l["Separar"]),
-        "quantidade_pedida": int(l["Separar"]), "estoque_origem": int(l["EstoqueCentral"]),
-    } for l in fila[fila["Separar"] > 0].to_dict("records")]
+        "origem_item": "SUGESTAO", "quantidade_sugerida": int(l[campo]),
+        "quantidade_pedida": int(l[campo]), "estoque_origem": int(l[estoque]),
+    } for l in fila[fila[campo] > 0].to_dict("records")]
 
 
 def quantidade_efetiva(item: dict) -> int:
@@ -145,9 +156,15 @@ def perna_estado(item: dict, perna: str) -> str:
     return item.get(f"{perna}_estado") or PENDENTE
 
 
-def a_lancar(itens: list) -> list:
-    """Itens que vão ao Bling e ainda não têm a entrada feita."""
-    return [i for i in itens if quantidade_efetiva(i) > 0 and perna_estado(i, "entrada") != FEITA]
+def pernas(transferencia: dict) -> tuple:
+    """Lançamentos por SKU: a perda só sai."""
+    return PERNAS[:1] if transferencia.get("tipo") == PERDA else PERNAS
+
+
+def a_lancar(transferencia: dict, itens: list) -> list:
+    """Itens que vão ao Bling e ainda não têm o último lançamento feito."""
+    ultima = pernas(transferencia)[-1]
+    return [i for i in itens if quantidade_efetiva(i) > 0 and perna_estado(i, ultima) != FEITA]
 
 
 def nada_enviado(itens: list) -> bool:
@@ -177,9 +194,122 @@ def faltas_de_saldo(transferencia: dict, itens: list, saldos: dict) -> list:
     {id_produto: {deposito: saldo}}; produto que o Bling não devolveu conta como 0.
     """
     dep, faltas = str(transferencia["origem_deposito_id"]), []
-    for i in a_lancar(itens):
+    for i in a_lancar(transferencia, itens):
         saldo = saldos.get(str(i["id_produto_bling"]), {}).get(dep, 0)
         if perna_estado(i, "saida") == PENDENTE and saldo < quantidade_efetiva(i):
             faltas.append({"sku": i["sku"], "produto": i["produto"], "saldo": int(saldo),
                            "sai": quantidade_efetiva(i)})
     return faltas
+
+
+# =================================================================
+# RECEBIMENTO E DIVERGÊNCIAS (gestão interna: o Bling já foi movimentado)
+# =================================================================
+FALTOU, SOBROU, DEFEITO = "FALTOU", "SOBROU", "DEFEITO"
+ROTULOS_MOTIVO = {FALTOU: "Faltou", SOBROU: "Veio a mais", DEFEITO: "Com defeito"}
+
+# Decisões possíveis para cada motivo (a 1ª é a mais comum)
+FICOU, BAIXAR, CONFIRMAR, SEPARAR_DEFEITO, CONTAGEM = (
+    "FICOU", "BAIXAR", "CONFIRMAR", "SEPARAR_DEFEITO", "CONTAGEM")
+RESOLUCOES = {FALTOU: (FICOU, BAIXAR, CONTAGEM), SOBROU: (CONFIRMAR, CONTAGEM),
+              DEFEITO: (SEPARAR_DEFEITO, CONTAGEM)}
+SO_GESTOR = (BAIXAR,)                 # dar por perdida: admin e supervisor
+
+
+def observacao(t: dict, quem: str) -> str:
+    """Texto do lançamento no Bling: "Transferência T-0012: CD → Natal (Diogo)". `quem`: nome ou e-mail."""
+    partes = str(quem or "").split("@")[0].replace(".", " ").split()
+    return (f"Transferência {codigo(t['numero'])}: {t['origem']} → {t['destino']}"
+            + (f" ({partes[0].capitalize()})" if partes else ""))
+
+
+def proximo_passo(t: dict) -> str:
+    """Quem precisa agir agora, em poucas palavras ("" = ninguém)."""
+    if espera_recebimento(t):
+        return f"{t['destino']} confirma o recebimento"
+    return {RASCUNHO: "Ajustar e iniciar a separação", EM_SEPARACAO: f"{t['origem']} separa e confere",
+            SEPARADA: "Finalizar no Bling", LANCANDO: "Concluir o lançamento no Bling"}.get(t["status"], "")
+
+
+def etapas(t: dict) -> list:
+    """[(nome, "feita"|"atual"|"depois")] da trilha. Ajuste só tem o lançamento."""
+    if t["status"] == CANCELADA:
+        return []
+    nomes = (["Lançar no Bling"] if t.get("tipo") in DE_DIVERGENCIA else
+             ["Ajustar", "Separar e conferir", "Lançar no Bling", f"{t['destino']} confirma"])
+    if t["status"] == FINALIZADA:
+        atual = len(nomes) - 1 if espera_recebimento(t) else len(nomes)
+    elif len(nomes) == 1:
+        atual = 0
+    else:
+        atual = {RASCUNHO: 0, EM_SEPARACAO: 1}.get(t["status"], 2)
+    return [(n, "feita" if i < atual else "atual" if i == atual else "depois") for i, n in enumerate(nomes)]
+
+
+def parada_ha(t: dict, agora) -> str:
+    """Tempo desde a última mudança de etapa: "12 min", "3 h", "2 dias"."""
+    minutos = max(0, int((pd.Timestamp(agora) - pd.Timestamp(t["atualizado_em"])).total_seconds() // 60))
+    if minutos < 60:
+        return f"{minutos} min"
+    if minutos < 48 * 60:
+        return f"{minutos // 60} h"
+    return f"{minutos // 1440} dias"
+
+
+def espera_recebimento(t: dict) -> bool:
+    return t["status"] == FINALIZADA and t.get("recebimento") == RECEBER
+
+
+def divergencias(itens: list, linhas: list, extras: list = ()) -> list:
+    """
+    O que a loja digitou → pendências. `linhas` = [{id, recebida, defeito}];
+    `extras` = produtos fora da lista, já com `quantidade`. Tamanho trocado é um
+    FALTOU (o esperado) mais um SOBROU (o que veio): cada um se resolve sozinho.
+    """
+    por_id, saida = {i["id"]: i for i in itens}, []
+
+    def _anotar(item, motivo, qtd):
+        saida.append({**{c: item[c] for c in ("id_produto_bling", "sku", "produto", "modelo",
+                                              "tamanho", "colegio")},
+                      "motivo": motivo, "quantidade": int(qtd)})
+
+    for l in linhas:
+        item = por_id[l["id"]]
+        recebida, defeito = (0 if v is None or pd.isna(v) else int(v)
+                             for v in (l.get("recebida"), l.get("defeito")))
+        if recebida < 0 or defeito < 0:
+            raise ValueError("Quantidade não pode ser negativa.")
+        if defeito > recebida:
+            raise ValueError(f"{item['sku']}: {defeito} com defeito, mas só {recebida} chegaram. "
+                             "Conte a peça com defeito também em Chegou.")
+        dif = recebida - quantidade_efetiva(item)
+        if dif:
+            _anotar(item, SOBROU if dif > 0 else FALTOU, abs(dif))
+        if defeito:
+            _anotar(item, DEFEITO, defeito)
+    for e in extras:
+        _anotar(e, SOBROU, e["quantidade"])
+    return saida
+
+
+def rotulo_resolucao(resolucao: str, t: dict) -> str:
+    return {
+        FICOU: f"Não saiu de {t['origem']}: devolver no Bling",
+        BAIXAR: "Perda: dar baixa no Bling",
+        CONFIRMAR: "Veio mesmo a mais: transferir a sobra",
+        SEPARAR_DEFEITO: f"Mover para {DEPOSITO_DEFEITO['nome']}",
+        CONTAGEM: "Contagem errada: nada a fazer no Bling",
+    }[resolucao]
+
+
+def resolucoes_permitidas(motivo: str, role: str) -> list:
+    return [x for x in RESOLUCOES[motivo] if x not in SO_GESTOR or role in ("admin", "supervisor")]
+
+
+def ajuste(t: dict, resolucao: str):
+    """(origem, destino, tipo) do ajuste que a decisão exige no Bling, ou None."""
+    ori = {"nome": t["origem"], "deposito_id": t["origem_deposito_id"]}
+    des = {"nome": t["destino"], "deposito_id": t["destino_deposito_id"]}
+    return {FICOU: (des, ori, AJUSTE), CONFIRMAR: (ori, des, AJUSTE),
+            SEPARAR_DEFEITO: (des, DEPOSITO_DEFEITO, AJUSTE),
+            BAIXAR: (des, {"nome": "Perda", "deposito_id": ""}, PERDA)}.get(resolucao)

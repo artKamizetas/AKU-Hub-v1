@@ -32,7 +32,7 @@ def conferir_saldo(repo, repo_int, t: dict, http=None, dormir=time.sleep) -> lis
     """Saldo AO VIVO da origem → SKUs que ficariam negativos (não bloqueia, pergunta)."""
     itens = repo.listar_itens([t["id"]])
     token = oauth.obter_access_token("bling", repo_int, http)
-    ids = [i["id_produto_bling"] for i in regras.a_lancar(itens)]
+    ids = [i["id_produto_bling"] for i in regras.a_lancar(t, itens)]
     return regras.faltas_de_saldo(t, itens, be.consultar_saldos(token, ids, http, dormir))
 
 
@@ -53,10 +53,11 @@ class _Freio:
 
 
 def lancar(repo, repo_int, t: dict, usuario: str, http=None, progresso=None,
-           dormir=time.sleep, relogio=time.monotonic, simultaneos: int = SIMULTANEOS) -> dict:
+           dormir=time.sleep, relogio=time.monotonic, simultaneos: int = SIMULTANEOS, nome: str = "") -> dict:
     """
     Lança tudo o que falta e, se fechou, finaliza. → {"finalizada", "faltam"}.
     LancamentoParado se o Bling estiver indisponível.
+    `nome` de quem finalizou: o primeiro nome vai na observação do Bling.
     """
     http = http or be._http_default()
     token = oauth.obter_access_token("bling", repo_int, http)      # falhou aqui: nada mudou
@@ -64,15 +65,15 @@ def lancar(repo, repo_int, t: dict, usuario: str, http=None, progresso=None,
         if not repo.transicionar(t["id"], regras.SEPARADA, regras.LANCANDO, usuario):
             raise LancamentoParado("Outra pessoa mudou esta transferência antes.")
 
-    obs = f"Transferência {regras.codigo(t['numero'])}: {t['origem']} → {t['destino']}"
-    fila = regras.a_lancar(regras.ordenar(repo.listar_itens([t["id"]])))
+    obs = regras.observacao(t, nome or usuario)
+    fila = regras.a_lancar(t, regras.ordenar(repo.listar_itens([t["id"]])))
     freio, parar = _Freio(dormir, relogio), threading.Event()
     parado, incertos = [], [0]                   # incertos seguidos; o GIL basta para o contador
 
     def _um_sku(item: dict) -> None:
         """Saída e depois entrada de UM SKU (roda em thread: nada de Streamlit aqui)."""
         try:
-            for perna in regras.PERNAS:
+            for perna in regras.pernas(t):
                 estado = regras.perna_estado(item, perna)
                 if estado == regras.FEITA:
                     continue
@@ -125,7 +126,7 @@ def lancar(repo, repo_int, t: dict, usuario: str, http=None, progresso=None,
             parar.set()                                   # o que está em voo termina e é gravado
             raise
 
-    faltam = regras.a_lancar(repo.listar_itens([t["id"]]))
+    faltam = regras.a_lancar(t, repo.listar_itens([t["id"]]))
     finalizada = not faltam and repo.transicionar(
         t["id"], regras.LANCANDO, regras.FINALIZADA, usuario)
     try:

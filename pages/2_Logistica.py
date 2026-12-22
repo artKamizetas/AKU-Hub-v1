@@ -165,8 +165,11 @@ if len(bloqueados):
         "negativo na loja ou no CD. Corrija no Bling — a lista está em **Corrigir estoque**.",
         icon=":material/warning:")
 
-def _gerar_transferencias(fila: pd.DataFrame) -> None:
-    """Uma transferência em rascunho por loja, com o que está na fila (e nos filtros)."""
+def _gerar_transferencias(fila: pd.DataFrame, recolher: bool = False) -> None:
+    """
+    Uma transferência em rascunho por loja, com o que está na fila (e nos filtros).
+    `recolher`: o caminho de volta, loja → CD, com o excesso.
+    """
     try:
         # A fila pode ter alguns minutos: se alguém reservou nesse meio-tempo, não gera.
         if _fp(_ler_movimentos()) != _fp(movimentos):
@@ -176,24 +179,41 @@ def _gerar_transferencias(fila: pd.DataFrame) -> None:
             st.rerun()
         repo, criadas = obter_repositorio_transferencias(), []
         for loja_cfg in config["depositos"]["lojas"]:
-            itens = regras_transf.itens_da_fila(fila[fila["Loja"] == loja_cfg["nome"]])
+            da_loja = fila[fila["Loja"] == loja_cfg["nome"]]
+            cd = {"nome": "CD", "deposito_id": config["depositos"]["central"]["deposito_id"]}
+            if recolher:
+                itens, trecho = regras_transf.itens_da_fila(da_loja, "Excesso", "EstoqueLoja"), (loja_cfg, cd)
+            else:
+                itens, trecho = regras_transf.itens_da_fila(da_loja), (cd, loja_cfg)
             if itens:
                 criadas.append(repo.criar(
-                    {"nome": "CD", "deposito_id": config["depositos"]["central"]["deposito_id"]},
-                    loja_cfg, itens, identidade_atual()[1]))
+                    *trecho, itens, identidade_atual()[1],
+                    regras_transf.RECOLHIMENTO if recolher else regras_transf.REPOSICAO))
     except Exception as e:
         st.error(f"Falha ao gerar a transferência: {e}. Confira em Transferências se alguma loja "
                  "já foi criada.", icon=":material/error:")
         return
     st.session_state["tr_aberta"] = criadas[0]["id"]
     st.session_state["tr_msg"] = ("success", "Criada: " + ", ".join(
-        f"{regras_transf.codigo(t['numero'])} ({t['destino']})" for t in criadas) + ".")
+        f"{regras_transf.codigo(t['numero'])} ({t['origem']} → {t['destino']})" for t in criadas) + ".")
     st.switch_page("pages/6_Transferencias.py")
 
 
 if "log_transf_msg" in st.session_state:
     _nivel, _texto = st.session_state.pop("log_transf_msg")
     getattr(st, _nivel)(_texto)
+
+if transf_ok:
+    try:
+        n_div = len(obter_repositorio_transferencias().listar_pendencias())
+    except Exception:
+        n_div = 0                        # aviso de apoio: não derruba a fila
+    if n_div:
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.markdown(f":orange[:material/warning:] **{num(n_div)} divergência{'s' if n_div > 1 else ''} de "
+                        "recebimento** esperando decisão.")
+            st.page_link("pages/6_Transferencias.py", label="Resolver em Transferências",
+                         icon=":material/swap_horiz:")
 
 # =================================================================
 # FILA DE TRABALHO — uma visão por vez
@@ -238,6 +258,14 @@ with st.container(border=True):
             # Iframe invisível: o documento chama a impressão do navegador ao carregar.
             st.iframe(relatorio_separacao.montar_html(
                 separar, data=pd.Timestamp.now(), imprimir_ao_abrir=True, pouco=pouco), height=1)
+
+    if visao == "Recolher" and transf_ok and len(recolher):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            if st.button("Gerar recolhimento", icon=":material/swap_horiz:", type="primary",
+                         help="Cria um rascunho por loja, da loja para o CD, com o que está nesta fila."):
+                _gerar_transferencias(recolher, recolher=True)
+            st.caption(f"Leva **{num(recolher['Excesso'].sum())} peças** desta lista de volta ao CD. Use os filtros "
+                       "acima para recolher por partes, um colégio de cada vez.")
 
     if len(fila) == 0:
         vazio = {

@@ -22,7 +22,7 @@ from postgrest.exceptions import APIError
 
 TAB_USUARIO = "usuario"
 
-ROLES_VALIDOS = ("admin", "supervisor", "vendedor", "estoque")
+ROLES_VALIDOS = ("admin", "supervisor", "vendedor", "estoque", "loja")
 
 MAX_NOME = 120
 

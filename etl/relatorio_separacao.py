@@ -79,6 +79,7 @@ _ESTILO = """
   .t .est { border-left: 1px solid #888; padding: 1px 4px 0; font-size: 9.5px; line-height: 10px;
             color: #333; text-align: center; }
   .t .est small { display: block; font-size: 7px; line-height: 8px; }
+  .t .anotar { width: 34px; }
   .t.pouco { border-color: #000; outline: 1px solid #000; }
   .t.pouco .est { border-left-color: #000; }
   .legenda { margin: 0 0 6px; }
@@ -134,6 +135,48 @@ def _secao_loja(loja: str, linhas: list, data_texto: str, pouco: int, codigo: st
                   "<div>Recebido na loja por</div></div>")
     partes.append("</section>")
     return "\n".join(partes)
+
+
+def montar_conferencia_html(df: pd.DataFrame, codigo: str, origem: str, destino: str, data=None,
+                            imprimir_ao_abrir: bool = False) -> str:
+    """
+    Folha de conferência do recebimento (A4): o que foi enviado, com espaço para
+    anotar à mão o que chegou. Mesma ordem da tela onde se dá baixa.
+    `df` no formato de `montar_linhas` (Separar = enviado).
+    """
+    data_texto = (pd.Timestamp.now() if data is None else pd.Timestamp(data)).strftime("%d/%m/%Y %H:%M")
+    linhas = montar_linhas(df)
+    partes = [
+        "<section><header>",
+        f"<h1>Conferência {html.escape(codigo)} — {html.escape(origem)} → {html.escape(destino)}</h1>",
+        f'<div class="resumo">{html.escape(data_texto)}<br><b>{sum(l["total"] for l in linhas)}</b> peças · '
+        f"{len(linhas)} modelos</div></header>",
+        '<p class="legenda">Número grande = quantas foram enviadas. <b>Bateu tudo no modelo:</b> marque OK. '
+        "<b>Não bateu:</b> escreva quantas chegaram no espaço ao lado do tamanho. Peça com defeito: anote o "
+        "tamanho e a quantidade na coluna Defeito.</p>",
+    ]
+    for colegio in dict.fromkeys(l["colegio"] for l in linhas):
+        grupo = [l for l in linhas if l["colegio"] == colegio]
+        partes.append(f"<h2>{html.escape(str(colegio) or 'Sem colégio')} — {sum(l['total'] for l in grupo)} peças</h2>"
+                      '<table class="sep"><thead><tr><th class="c-modelo">Modelo</th><th class="c-produto">Produto</th>'
+                      '<th>Tamanho · enviada · chegou</th><th class="total c-total">Total</th>'
+                      '<th class="ok">OK</th><th style="width:74px">Defeito</th></tr></thead><tbody>')
+        for l in grupo:
+            tamanhos = "".join(
+                f'<span class="t"><span class="tirar">{html.escape(str(t))}<span class="qtd">{q}</span></span>'
+                '<span class="est anotar"></span></span>' for t, q in l["tamanhos"])
+            partes.append(f'<tr><td class="modelo">{html.escape(str(l["modelo"]))}</td>'
+                          f'<td class="c-produto">{html.escape(str(l["produto"]))}</td><td>{tamanhos}</td>'
+                          f'<td class="total">{l["total"]}</td><td class="ok"></td><td></td></tr>')
+        partes.append("</tbody></table>")
+    partes.append("<h2>Chegou e não está na lista</h2><table><thead><tr><th>SKU da etiqueta</th><th>Produto</th>"
+                  '<th style="width:70px">Peças</th></tr></thead><tbody>'
+                  + '<tr><td style="height:22px"></td><td></td><td></td></tr>' * 3 + "</tbody></table>"
+                  '<div class="rodape"><div>Conferido por</div><div>Data</div></div></section>')
+    script = "<script>window.onload = function () { window.print(); };</script>" if imprimir_ao_abrir else ""
+    return ('<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">'
+            f"<title>Conferência {html.escape(codigo)}</title><style>{_ESTILO}</style></head>"
+            f"<body>{''.join(partes)}{script}</body></html>")
 
 
 def montar_html(df: pd.DataFrame, data=None, imprimir_ao_abrir: bool = False,

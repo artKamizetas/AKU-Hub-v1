@@ -26,6 +26,8 @@ config.yaml                 # DEFAULTS estruturais (Categoria A: IDs, situaçõe
 auth.py                     # Login Google (OIDC nativo do Streamlit) + autorização por role
 auth_store.py               # Porta de app.usuario (allowlist de acesso); PURO exceto o cache
 ui_carga.py                 # Porta ÚNICA de carregamento das páginas (spinner + rodapé de frescor)
+ui_recebimento.py           # Baixa do recebimento e Divergências da página Transferências
+ui_editor.py                # data_editor que grava cada célula na hora (Transferências)
 ui_seletor.py               # Seletor com contagem no rótulo sem perder a escolha
 ui_tabelas.py               # Padrão ÚNICO das tabelas: tipo (fila/memória/placar/editor), altura, colunas prontas, números pt-BR
 data/                       # Saídas locais opcionais (ex: Estoque_Alvo.xlsx via scripts/exportar_estoque_alvo.py), não sincronizado com Bling
@@ -540,6 +542,14 @@ Spec: `docs/requisitos/transferencias.md`. Nasce na Logística ("Gerar transfer�
   uma pessoa resolve na tela — **nunca reenvie sozinho**. Só 429 é repetido. Vão 3 SKUs em paralelo
   (`SIMULTANEOS`) com freio de 3 envios/s; `progresso` só na thread principal e entre SKUs: o
   Streamlit interrompe o script em chamada de tela. Operação `B` (balanço) é proibida: sobrescreve saldo.
+- **Recebimento e divergências** (DDL 012): `recebimento` PENDENTE → RECEBIDA é gestão interna. Diferença vira
+  `app.transferencia_pendencia`; `repo.resolver` aplica a decisão e cria o AJUSTE (ou PERDA, que só tem
+  saída: use `regras.pernas(t)`, nunca `PERNAS` direto) já SEPARADA, para lançar pelo mesmo caminho. "Trocada"
+  = FALTOU + SOBROU. Cancelar o ajuste reabre a pendência (trigger). Perfil `loja` só vê A receber.
+- **Tela:** lista → trilha → botões → tabela. `ui_editor.editor_autosalvo` grava por célula: o DataFrame-base fica
+  congelado (mudá-lo apaga a edição) e `tudo_salvo()` trava o avanço se a gravação falhou. O lançamento roda em
+  `st.dialog`. `st.iframe` de impressão vai FORA da linha de botões. A loja confere pela folha
+  (`relatorio_separacao.montar_conferencia_html`) e a digitação fica em `recebimento_rascunho` até confirmar.
 - Sem o DDL 011 a Logística funciona sem o botão e a página responde `MigracaoPendente`.
 - **Seletor cujo rótulo muda** (contagem, status) perde a escolha no Streamlit: use
   `ui_seletor.seletor_com_contagem` ou versione a `key` como na 6_Transferencias. O AppTest não pega.

@@ -31,6 +31,7 @@ PAGINAS_POR_ROLE = {
     "supervisor": ("Daily", "Logística", "Transferências"),
     "vendedor": ("Página Inicial", "Daily"),
     "estoque": ("Logística", "Transferências"),
+    "loja": ("Transferências",),          # só a aba A receber
 }
 
 TTL_ALLOWLIST = 300   # 5 min, igual ao carregar_config()

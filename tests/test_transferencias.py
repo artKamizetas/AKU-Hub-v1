@@ -10,9 +10,10 @@ from pedidos.repositorio import ItemJaExiste, MigracaoPendente, TransicaoInvalid
 from tests.conftest import REP_CAM_P, REP_DEP_CD, REP_DEP_MOSSORO, REP_DEP_NATAL
 from tests.test_integracoes_payloads import HttpFake, RespostaFake
 from tests.test_pedidos_repositorio import FakeAPIError, RepoFake
+import ui_editor
 from transferencias import lancador
 from transferencias import regras as r
-from transferencias.repositorio import TAB, TAB_ITEM, RepositorioTransferencias
+from transferencias.repositorio import TAB, TAB_ITEM, TAB_PEND, RepositorioTransferencias
 
 CD = {"nome": "CD", "deposito_id": REP_DEP_CD}
 NATAL = {"nome": "Natal", "deposito_id": REP_DEP_NATAL}
@@ -22,10 +23,11 @@ class TransfFake(RepositorioTransferencias):
     """Gateway em memória; reaproveita select/update/delete do fake dos pedidos."""
 
     _selecionar_in, _atualizar, _deletar = RepoFake._selecionar_in, RepoFake._atualizar, RepoFake._deletar
+    _selecionar = RepoFake._selecionar
 
     def __init__(self):
         super().__init__(client=None)
-        self.tabelas, self.chamadas, self.leituras = {TAB: [], TAB_ITEM: []}, [], []
+        self.tabelas, self.chamadas, self.leituras = {TAB: [], TAB_ITEM: [], TAB_PEND: []}, [], []
         self.falhar_itens = False
 
     def _inserir(self, tabela, linhas):
@@ -36,7 +38,10 @@ class TransfFake(RepositorioTransferencias):
             n = len(self.tabelas[tabela]) + 1
             l = {"id": f"{tabela}-{n}", **l}
             if tabela == TAB:
-                l = {"numero": n, "status": r.RASCUNHO, "finalizada_em": None, **l}
+                l = {"numero": n, "status": r.RASCUNHO, "finalizada_em": None,
+                     "tipo": r.REPOSICAO, "recebimento": r.RECEBER, **l}
+            elif tabela == TAB_PEND:
+                l = {"status": "ABERTA", "ajuste_id": None, **l}
             else:
                 l = {"saida_estado": r.PENDENTE, "entrada_estado": r.PENDENTE, **l}
             if tabela == TAB_ITEM and any(i["transferencia_id"] == l["transferencia_id"]
@@ -269,6 +274,7 @@ def test_lancamento_feliz_saida_antes_da_entrada_e_finaliza():
         (1, "S", int(NUM_CD), 3), (1, "E", int(NUM_NATAL), 3),
         (2, "S", int(NUM_CD), 3), (2, "E", int(NUM_NATAL), 3)]
     assert "T-0001" in posts[0]["observacoes"] and "custo" not in posts[1]
+    assert posts[0]["observacoes"].endswith("(Eu)")
     i = repo.listar_itens([tid])[0]
     assert (i["saida_id"], i["entrada_id"]) == ("10", "11")
     assert _t(repo, tid)["status"] == r.FINALIZADA
@@ -406,3 +412,183 @@ def test_freio_respeita_o_limite_da_conta():
     for _ in range(4):
         freio.esperar()
     assert esperas == pytest.approx([0.35, 0.70, 1.05])
+
+
+# =================================================================
+# RECEBIMENTO, DIVERGÊNCIAS E AJUSTES
+# =================================================================
+def _finalizada(n=3):
+    repo, tid = _separada(n)
+    _lancar(repo, tid, [_ok(i) for i in range(2 * n)])
+    return repo, _t(repo, tid)
+
+
+def _linhas(repo, t, **por_sku):
+    """Tudo como enviado, menos os SKUs em `por_sku` = (recebida, defeito)."""
+    return [{"id": i["id"], "recebida": por_sku.get(i["sku"][:2], (3, 0))[0],
+             "defeito": por_sku.get(i["sku"][:2], (3, 0))[1]} for i in repo.listar_itens([t["id"]])]
+
+
+def test_receber_igual_nao_gera_divergencia():
+    repo, t = _finalizada()
+    assert r.espera_recebimento(t)
+    div = r.divergencias(repo.listar_itens([t["id"]]), _linhas(repo, t))
+    assert div == [] and repo.receber(t, div, "loja")
+    assert not r.espera_recebimento(_t(repo, t["id"]))
+    assert repo.receber(t, div, "outra") is False                # já confirmada
+
+
+def test_divergencias_por_motivo_e_produto_fora_da_lista():
+    repo, t = _finalizada()
+    extra = {**item("77"), "quantidade": 2}
+    div = r.divergencias(repo.listar_itens([t["id"]]),
+                         _linhas(repo, t, S1=(1, 0), S2=(4, 0), S3=(3, 1)), [extra])
+    assert [(d["sku"], d["motivo"], d["quantidade"]) for d in div] == [
+        ("S1-P", r.FALTOU, 2), ("S2-P", r.SOBROU, 1), ("S3-P", r.DEFEITO, 1), ("S77-P", r.SOBROU, 2)]
+    with pytest.raises(ValueError, match="defeito"):
+        r.divergencias(repo.listar_itens([t["id"]]), _linhas(repo, t, S1=(0, 1)))
+
+
+def test_falha_ao_gravar_divergencia_desfaz_o_recebimento():
+    repo, t = _finalizada()
+    original = repo._inserir
+    repo._inserir = lambda tab, l: (_ for _ in ()).throw(RuntimeError("queda"))
+    with pytest.raises(RuntimeError):
+        repo.receber(t, [{"motivo": r.FALTOU}], "loja")
+    repo._inserir = original
+    assert r.espera_recebimento(_t(repo, t["id"]))
+
+
+def _com_pendencias():
+    repo, t = _finalizada()
+    repo.receber(t, r.divergencias(repo.listar_itens([t["id"]]),
+                                   _linhas(repo, t, S1=(1, 0), S2=(4, 0), S3=(3, 1))), "loja")
+    return repo, t, {p["motivo"]: p for p in repo.listar_pendencias()}
+
+
+@pytest.mark.parametrize("motivo, resolucao, esperado", [
+    (r.FALTOU, r.FICOU, [("S", int(NUM_NATAL), 2), ("E", int(NUM_CD), 2)]),
+    (r.FALTOU, r.BAIXAR, [("S", int(NUM_NATAL), 2)]),
+    (r.SOBROU, r.CONFIRMAR, [("S", int(NUM_CD), 1), ("E", int(NUM_NATAL), 1)]),
+    (r.DEFEITO, r.SEPARAR_DEFEITO, [("S", int(NUM_NATAL), 1), ("E", 14887519769, 1)]),
+])
+def test_cada_decisao_vira_o_lancamento_certo(motivo, resolucao, esperado):
+    repo, t, pend = _com_pendencias()
+    ajuste = repo.resolver(t, [pend[motivo]], resolucao, "gestor")
+    a = _t(repo, ajuste["id"])
+    assert a["status"] == r.SEPARADA and a["vinculo_id"] == t["id"] and a["tipo"] in r.DE_DIVERGENCIA
+    res, posts = _lancar(repo, ajuste["id"], [_ok(1), _ok(2)][:len(esperado)])
+    assert res["finalizada"]
+    assert [(p["operacao"], p["deposito"]["id"], p["quantidade"]) for p in posts] == esperado
+    assert not r.espera_recebimento(_t(repo, ajuste["id"]))      # ajuste não volta para a loja conferir
+    assert len(repo.listar_pendencias()) == 2
+
+
+def test_contagem_errada_encerra_sem_tocar_no_bling():
+    repo, t, pend = _com_pendencias()
+    antes = len(repo.listar())
+    assert repo.resolver(t, [pend[r.FALTOU]], r.CONTAGEM, "gestor") == {}
+    assert len(repo.listar()) == antes and len(repo.listar_pendencias()) == 2
+
+
+def test_duas_pessoas_nao_geram_dois_ajustes():
+    repo, t, pend = _com_pendencias()
+    assert repo.resolver(t, [pend[r.FALTOU]], r.FICOU, "ana")
+    assert repo.resolver(t, [pend[r.FALTOU]], r.BAIXAR, "bia") == {}
+
+
+def test_falha_ao_criar_o_ajuste_reabre_a_divergencia():
+    repo, t, pend = _com_pendencias()
+    antes = len(repo.listar()); repo.falhar_itens = True
+    with pytest.raises(RuntimeError):
+        repo.resolver(t, [pend[r.FALTOU]], r.FICOU, "gestor")
+    assert len(repo.listar_pendencias()) == 3 and len(repo.listar()) == antes
+
+
+def test_perda_e_so_do_gestor():
+    assert r.BAIXAR in r.resolucoes_permitidas(r.FALTOU, "supervisor")
+    assert r.BAIXAR not in r.resolucoes_permitidas(r.FALTOU, "estoque")
+    assert all(r.ajuste({"origem": "a", "origem_deposito_id": 1, "destino": "b", "destino_deposito_id": 2}, x)
+               or x == r.CONTAGEM for v in r.RESOLUCOES.values() for x in v)
+
+
+def test_avulsa_nasce_vazia_e_origem_diferente_do_destino():
+    repo = TransfFake()
+    assert repo.criar(CD, NATAL, [], "eu", r.AVULSA)["tipo"] == r.AVULSA
+    with pytest.raises(ValueError, match="mesmo"):
+        repo.criar(CD, CD, [], "eu", r.AVULSA)
+    with pytest.raises(ValueError):
+        repo.criar(CD, NATAL, [], "eu")
+
+
+# =================================================================
+# TELA: próximo passo, trilha, edição que grava sozinha, folha de conferência
+# =================================================================
+def _cab(status, **k):
+    return {"status": status, "origem": "CD", "destino": "Natal", "recebimento": r.RECEBER,
+            "tipo": r.REPOSICAO, **k}
+
+
+def test_proximo_passo_diz_quem_age():
+    assert r.proximo_passo(_cab(r.EM_SEPARACAO)) == "CD separa e confere"
+    assert r.proximo_passo(_cab(r.FINALIZADA)) == "Natal confirma o recebimento"
+    assert r.proximo_passo(_cab(r.FINALIZADA, recebimento=r.RECEBIDA)) == ""
+
+
+def test_trilha():
+    assert [e for _, e in r.etapas(_cab(r.EM_SEPARACAO))] == ["feita", "atual", "depois", "depois"]
+    assert [e for _, e in r.etapas(_cab(r.LANCANDO))] == ["feita", "feita", "atual", "depois"]
+    assert [e for _, e in r.etapas(_cab(r.FINALIZADA))] == ["feita", "feita", "feita", "atual"]
+    assert {e for _, e in r.etapas(_cab(r.FINALIZADA, recebimento=r.RECEBIDA))} == {"feita"}
+    ajuste = _cab(r.SEPARADA, tipo=r.AJUSTE, recebimento=r.NAO_SE_APLICA)
+    assert r.etapas(ajuste) == [("Lançar no Bling", "atual")] and r.etapas(_cab(r.CANCELADA)) == []
+
+
+def test_parada_ha():
+    t = {"atualizado_em": "2026-12-22T12:00:00Z"}
+    assert [r.parada_ha(t, x) for x in ("2026-12-22T12:12:00Z", "2026-12-22T15:30:00Z", "2026-12-25T13:00:00Z")] == [
+        "12 min", "3 h", "3 dias"]
+
+
+def test_mudancas_so_o_que_difere_do_salvo():
+    atuais = {"a": {"q": 5}, "b": {"q": 3}}
+    assert ui_editor.mudancas(["a", "b"], {0: {"q": 5}, "1": {"q": None}}, atuais) == {"b": {"q": 0}}
+    assert ui_editor.mudancas(["a"], None, atuais) == {}
+
+
+def test_rascunho_do_recebimento_persiste_e_some_ao_confirmar():
+    repo, t = _finalizada()
+    repo.salvar_rascunho_recebimento(t["id"], {"linhas": {"x": {"recebida": 1}}, "extras": []})
+    assert _t(repo, t["id"])["recebimento_rascunho"]["linhas"]["x"] == {"recebida": 1}
+    repo.receber(t, [], "loja")
+    assert _t(repo, t["id"])["recebimento_rascunho"] is None
+    with pytest.raises(RuntimeError, match="já foi confirmado"):
+        repo.salvar_rascunho_recebimento(t["id"], {})
+
+
+def test_folha_de_conferencia_so_com_o_que_foi_enviado():
+    doc = relatorio_separacao.montar_conferencia_html(
+        r.para_impressao(_cab(r.FINALIZADA), [item("1", 5), item("2", 4, 0)]), "T-0012", "CD", "Natal")
+    assert "Conferência T-0012 — CD → Natal" in doc and "S1" in doc and "S2" not in doc
+    assert "est:" not in doc and "Chegou e não está na lista" in doc
+
+
+def test_edicao_que_falhou_trava_o_avanco_e_vai_na_proxima_tentativa(monkeypatch):
+    sessao = {ui_editor._ESTADO: {"chave_widget": "w", "ids": ["a"], "erro": None},
+              "w": {"edited_rows": {0: {"q": 9}}}}
+    monkeypatch.setattr(ui_editor.st, "session_state", sessao)
+    atuais, gravado = {"a": {"q": 5}}, []
+
+    def falha(_):
+        raise RuntimeError("sem conexão")
+    ui_editor._gravar_edicao("w", atuais, falha)
+    assert not ui_editor.tudo_salvo() and atuais["a"]["q"] == 5
+    ui_editor._gravar_edicao("w", atuais, gravado.append)
+    assert ui_editor.tudo_salvo() and gravado == [{"a": {"q": 9}}] and atuais["a"]["q"] == 9
+
+
+def test_observacao_do_bling_leva_so_o_primeiro_nome():
+    t = {"numero": 12, "origem": "CD", "destino": "Natal"}
+    assert r.observacao(t, "Diogo Cacho") == "Transferência T-0012: CD → Natal (Diogo)"
+    assert r.observacao(t, "maria.silva@x.com").endswith("(Maria)")      # sem nome no cadastro
+    assert r.observacao(t, "") == "Transferência T-0012: CD → Natal"

@@ -18,8 +18,14 @@ idempotentes. Por isso cada um é anotado antes do envio, e resposta perdida vir
 **Quem envia é o Streamlit**, não uma função no Supabase: a conexão já vive ali, e dois sistemas
 disputariam a renovação do token; em troca, a tela fica aberta durante o envio. **A
 transferência aberta reserva a peça:** sem isso, gerar duas no mesmo dia prometeria o mesmo estoque.
-**A reserva dura 90 min depois de finalizar**, até o espelho refletir o movimento. Spec e proposta para
-divergências no recebimento: `docs/requisitos/transferencias.md`.
+**A reserva dura 90 min depois de finalizar**, até o espelho refletir o movimento.
+**Loja confere no papel (Diogo):** folha impressa na mesma ordem da tela, baixa no computador. A tela grava cada
+célula na hora (saiu o "Só salvar", que perdia o digitado ao trocar de transferência) e o lançamento foi para
+uma janela: em linha, a barra ficava fora da área visível e parecia travado.
+
+**Divergência no recebimento:** a loja só sinaliza e outra pessoa decide; o ajuste é uma transferência comum
+ligada à original, então herda a conferência de saldo e a retomada sem código próprio. Perda só admin e
+supervisor. Spec: `docs/requisitos/transferencias.md`.
 
 ## 2026-12 · Seletor com número no rótulo perde a escolha
 O Streamlit guarda a escolha de `selectbox`/`segmented_control` pelo RÓTULO. Se ele leva contagem ou
