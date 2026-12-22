@@ -9,6 +9,25 @@ Records). Adicione no topo as mais recentes.
 
 ---
 
+## 2026-12 · Transferências entre depósitos no Hub
+A tela de transferência em lote do Bling é ruim, e o Hub já sabia o que mandar mas esquecia assim que
+imprimia. **Decisão (Diogo):** a fila Separar vira uma transferência salva (rascunho → separação →
+conferida → finalizada), e o Hub fará o lançamento no Bling quando o **CD** finalizar; o ok da loja é
+só gestão interna. A API não tem transferência: são dois lançamentos por SKU, que não se apagam e não são
+idempotentes. Por isso cada um é anotado antes do envio, e resposta perdida vira pergunta, nunca reenvio.
+**Quem envia é o Streamlit**, não uma função no Supabase: a conexão já vive ali, e dois sistemas
+disputariam a renovação do token; em troca, a tela fica aberta durante o envio. **A
+transferência aberta reserva a peça:** sem isso, gerar duas no mesmo dia prometeria o mesmo estoque.
+**A reserva dura 90 min depois de finalizar**, até o espelho refletir o movimento. Spec e proposta para
+divergências no recebimento: `docs/requisitos/transferencias.md`.
+
+## 2026-12 · Seletor com número no rótulo perde a escolha
+O Streamlit guarda a escolha de `selectbox`/`segmented_control` pelo RÓTULO. Se ele leva contagem ou
+status e isso muda, a escolha volta calada para a primeira opção: na tela de Transferências o operador
+cairia em outra transferência; na Logística, trocar de loja marcava "Separar" com a tabela de Recolher.
+O AppTest não pegou, só o navegador. **Regra:** a escolha mora em chave própria do `session_state` e o
+widget é refeito quando o rótulo muda (`ui_seletor.seletor_com_contagem`).
+
 ## 2026-12 · Reposição arredonda para o atado do CD
 O CD amarra as peças em atados de 5 (Diogo). Na fila de 22/12, 109 das 140 linhas saíam em peça
 solta; com a regra são 63, com 99 peças a mais. **Só para cima e só quando cabe:** para baixo

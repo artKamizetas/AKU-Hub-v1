@@ -27,9 +27,9 @@ ACAO_OK = "✅ OK"
 ORDEM_ACOES = [ACAO_CORRIGIR, ACAO_SEM_CD, ACAO_PARCIAL, ACAO_REPOR, ACAO_RECOLHER, ACAO_OK]
 
 COLUNAS = [
-    "Loja", "SKU", "Produto", "Modelo", "Tamanho", "Colegio", "Categoria", "SuperCategoria",
+    "Loja", "ID_produto", "SKU", "Produto", "Modelo", "Tamanho", "Colegio", "Categoria", "SuperCategoria",
     "Acao", "Separar", "Atados", "DesfazAtado", "Falta", "Excesso", "MotivoExcesso",
-    "EstoqueLoja", "EstoqueCentral", "Alvo", "AlvoIdeal", "Necessidade",
+    "EstoqueLoja", "EmTransferencia", "EstoqueCentral", "Alvo", "AlvoIdeal", "Necessidade",
     "EmTransito", "ChegadaPrevista",
     "Fase", "JanelaDias", "DemandaJanela", "PA", "NivelServico", "Seguranca",
     "Participacao", "TaxaCresc", "DemandaAlta", "Gavetas", "LimitadoPorEspaco",
@@ -76,13 +76,18 @@ def _resumo_em_transito(em_transito) -> tuple:
 
 
 def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = None,
-                        data_hoje=None) -> pd.DataFrame:
+                        data_hoje=None, movimentos: tuple = None) -> pd.DataFrame:
     """
     Fila de reposição por loja × SKU (colunas em `COLUNAS`).
 
     `em_transito` (opcional): DataFrame [ID_produto, Quantidade, DataPrevista] do
     que já foi comprado e ainda não chegou ao CD. Sem ele as colunas
     `EmTransito`/`ChegadaPrevista` saem vazias — o resto da conta não depende dele.
+
+    `movimentos` (opcional): `(saindo, chegando)` de `transferencias.regras.movimentos`
+    — o que já está em transferência e o estoque ainda não reflete. `EstoqueCentral`
+    sai já DESCONTADO do reservado (é o que dá para mandar) e a loja conta o que está
+    a caminho (`EmTransferencia`), senão a mesma peça seria sugerida duas vezes.
 
     Só entram linhas que importam: SKU do sortimento da loja, ou com saldo na loja.
     """
@@ -113,6 +118,11 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
 
     # ---------------- Estoque e giro (informativo) ----------------
     est = dados["estoque"].groupby(["ID_produto", "ID_deposito"])["saldoFisico"].sum().to_dict()
+    saindo, chegando = movimentos or ({}, {})
+    cd = {}                              # saldo que ainda dá para mandar; negativo fica à vista
+    for idp in dados["estoque"]["ID_produto"].unique():
+        saldo = est.get((idp, id_central), 0)
+        cd[idp] = saldo if saldo < 0 else max(saldo - saindo.get((idp, id_central), 0), 0)
     mapa_pedido_loja = dados["pedidos"].set_index("ID")["Loja ID"].to_dict()
     recentes = itens[itens["Data"] >= data_hoje - timedelta(days=dias_giro)].copy()
     recentes["loja"] = recentes["ID_pedido"].map(mapa_pedido_loja)
@@ -180,10 +190,13 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
                 por_modelo.setdefault(c["modelo"], {})[idp] = ideal
 
             linhas[(nome, idp)] = {
-                "Loja": nome, "SKU": c["sku"], "Produto": c["produto"], "Modelo": c["modelo"],
+                "Loja": nome, "ID_produto": idp, "SKU": c["sku"], "Produto": c["produto"], "Modelo": c["modelo"],
                 "Tamanho": c["tamanho"], "Colegio": c["colegio"], "Categoria": c["categoria"],
                 "SuperCategoria": c["super_categoria"],
-                "EstoqueLoja": est_loja, "EstoqueCentral": est.get((idp, id_central), 0),
+                "EstoqueLoja": est_loja, "EstoqueCentral": cd.get(idp, 0),
+                "EmTransferencia": chegando.get((idp, id_dep), 0),
+                # o que a loja terá quando as transferências em curso terminarem
+                "_est": est_loja + chegando.get((idp, id_dep), 0) - saindo.get((idp, id_dep), 0),
                 "AlvoIdeal": ideal, "Alvo": ideal,
                 "EmTransito": transito_qtd.get(idp, float("nan")),
                 "ChegadaPrevista": transito_chegada.get(idp, pd.NaT),
@@ -229,7 +242,7 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
                 arara_de[nome, modelo], folga_gaveta[nome, modelo] = 0, math.inf
             else:
                 arara = reposicao.arara_maxima(params, sc)
-                no_fundo = sum(max(max(l["EstoqueLoja"], l["Alvo"]) - arara, 0)
+                no_fundo = sum(max(max(l["_est"], l["Alvo"]) - arara, 0)
                                for (n, _), l in linhas.items() if n == nome and l["Modelo"] == modelo)
                 capacidade = reposicao.capacidade_da_vaga(params, sc) if tem else 0
                 arara_de[nome, modelo] = arara
@@ -249,9 +262,9 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
             linha = linhas[(nome, idp)]
             negativo = linha["EstoqueLoja"] < 0 or linha["EstoqueCentral"] < 0
             linha["Necessidade"] = 0 if negativo else max(
-                linha["Alvo"] - int(math.floor(linha["EstoqueLoja"])), 0)
+                linha["Alvo"] - int(math.floor(linha["_est"])), 0)
             necessidades[nome] = linha["Necessidade"]
-            estoques[nome] = linha["EstoqueLoja"]
+            estoques[nome] = linha["_est"]
             vendas[nome] = linha["_venda_diaria"]
         saldo_cd = linhas[(lojas_do_sku[0], idp)]["EstoqueCentral"]
         separar = reposicao.ratear_cd(necessidades, estoques, vendas, saldo_cd)
@@ -260,12 +273,12 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
         for nome in lojas_do_sku:
             linha = linhas[(nome, idp)]
             onde_cabe = (nome, linha["Modelo"])
-            reservado[nome] = max(linha["EstoqueLoja"], linha["Alvo"], arara_de.get(onde_cabe, 0))
+            reservado[nome] = max(linha["_est"], linha["Alvo"], arara_de.get(onde_cabe, 0))
             # Nem além do espaço, nem além do que a loja vende: senão o próprio
             # arredondamento viraria "Recolher" amanhã.
             limite = min(reservado[nome] + folga_gaveta.get(onde_cabe, 0),
                          max(linha["Alvo"], math.ceil(linha["_dem_horizonte"] - 1e-9)))
-            folga[nome] = max(math.floor(limite - linha["EstoqueLoja"] - separar[nome]), 0)
+            folga[nome] = max(math.floor(limite - linha["_est"] - separar[nome]), 0)
         saida = reposicao.separar_em_atados(separar, folga, saldo_cd, atado)
 
         for nome in lojas_do_sku:
@@ -276,11 +289,11 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
                                if atado > 1 else "")
             linha["DesfazAtado"] = s["desfaz"]
             if s["qtd"] > separar[nome]:
-                passou = linha["EstoqueLoja"] + s["qtd"] - reservado[nome]
+                passou = linha["_est"] + s["qtd"] - reservado[nome]
                 folga_gaveta[nome, linha["Modelo"]] -= max(passou, 0)
             linha["Falta"] = max(linha["Necessidade"] - s["qtd"], 0)
             linha["Excesso"] = reposicao.excesso_loja(
-                linha["EstoqueLoja"], linha["Alvo"], linha["_dem_horizonte"], linha["EmSortimento"])
+                linha["_est"], linha["Alvo"], linha["_dem_horizonte"], linha["EmSortimento"])
             linha["MotivoExcesso"] = _motivo_excesso(
                 linha["Excesso"], linha["EmSortimento"], linha["AlvoIdeal"], horizonte,
                 linha["Colegio"], linha["Colegio"] in params["encerrando"])
