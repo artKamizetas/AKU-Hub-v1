@@ -14,7 +14,7 @@ import pytest
 
 from etl import logistica, reposicao as r
 from tests.conftest import (
-    REP_CAM_P, REP_CAL_P, REP_OUT_P, REP_NATAL, REP_MOSSORO,
+    REP_CAM_P, REP_CAM_M, REP_CAL_P, REP_OUT_P, REP_NATAL, REP_MOSSORO,
     REP_DEP_NATAL, REP_DEP_MOSSORO, REP_DEP_CD,
 )
 
@@ -151,30 +151,24 @@ class TestSortimento:
 # Gavetas
 # ---------------------------------------------------------------------------
 class TestGavetas:
-    def test_vai_para_quem_tem_mais_fundo(self):
-        g = r.distribuir_gavetas({"A": 80, "B": 40, "C": 10}, {"A": 50, "B": 50, "C": 50}, 2)
-        assert g == {"A": (1, 50), "B": (1, 40), "C": (0, 0)}
+    def test_vai_para_quem_mais_vende_na_alta(self):
+        assert r.sugerir_mapa({"A": 80, "B": 400, "C": 10}, {}, 2) == {"A", "B"}
 
-    def test_campeao_leva_mais_de_uma(self):
-        g = r.distribuir_gavetas({"A": 120, "B": 20}, {"A": 50, "B": 50}, 2)
-        assert g == {"A": (2, 100), "B": (0, 0)}
-
-    def test_sem_cadastro_nao_tem_teto(self):
-        g = r.distribuir_gavetas({"A": 120, "B": 20}, {"A": 50, "B": 50}, None)
-        assert g == {"A": (3, 120), "B": (1, 20)}
+    def test_uma_vaga_por_modelo_mesmo_para_o_campeao(self):
+        # A vende 100x mais e ainda assim ocupa uma gaveta só: sobram para todos
+        assert r.sugerir_mapa({"A": 1000, "B": 10}, {}, 5) == {"A", "B"}
 
     def test_zero_gavetas_ninguem_recebe(self):
-        assert r.distribuir_gavetas({"A": 120}, {"A": 50}, 0) == {"A": (0, 0)}
-
-    def test_capacidade_por_modelo(self):
-        # a calça cabe 30: a 1ª gaveta dela cobre menos que a da camiseta
-        g = r.distribuir_gavetas({"CAM": 50, "CAL": 50}, {"CAM": 50, "CAL": 30}, 2)
-        assert g == {"CAM": (1, 50), "CAL": (1, 30)}
+        assert r.sugerir_mapa({"A": 120}, {}, 0) == set()
+        assert r.sugerir_mapa({"A": 120}, {}, None) == set()
 
     def test_nunca_passa_do_cadastrado(self):
-        fundo = {f"M{i}": 30 + i for i in range(40)}
-        g = r.distribuir_gavetas(fundo, {m: 50 for m in fundo}, 20)
-        assert sum(n for n, _ in g.values()) == 20
+        venda = {f"M{i}": 30 + i for i in range(60)}
+        vaga = {f"M{i}": 0.5 if i % 3 else 1 for i in range(60)}
+        assert sum(vaga[m] for m in r.sugerir_mapa(venda, vaga, 20)) == 20
+
+    def test_sem_venda_na_alta_ou_so_arara_fica_fora(self):
+        assert r.sugerir_mapa({"NOVO": 0, "MOL": 500, "A": 1}, {"MOL": 0}, 5) == {"A"}
 
     def test_teto_coberto_devolve_o_ideal(self):
         assert r.aplicar_teto_espaco({"P": 10, "M": 6}, 2, 12) == {"P": 10, "M": 6}
@@ -190,6 +184,63 @@ class TestGavetas:
 
     def test_sem_gaveta_fica_na_exposicao(self):
         assert r.aplicar_teto_espaco({"P": 10, "M": 6}, 2, 0) == {"P": 2, "M": 2}
+
+    # --- arara expande de 2 até 3 "se necessário" (dez/2026) ---
+    def test_arara_expande_ate_o_maximo_sem_gaveta(self):
+        assert r.aplicar_teto_espaco({"P": 10, "M": 3, "G": 2}, 2, 0, 3) == {"P": 3, "M": 3, "G": 2}
+
+    def test_arara_so_expande_depois_da_gaveta(self):
+        # fundo P 8, M 4; a gaveta cobre 6 (P 4, M 2) e a arara dá +1 a cada um
+        assert r.aplicar_teto_espaco({"P": 10, "M": 6}, 2, 6, 3) == {"P": 7, "M": 5}
+        # gaveta cobrindo tudo: a arara não entra (alvo = ideal)
+        assert r.aplicar_teto_espaco({"P": 10, "M": 6}, 2, 12, 3) == {"P": 10, "M": 6}
+
+    def test_arara_nunca_passa_do_ideal(self):
+        # fundo M 1: a gaveta não cobre nada, a arara dá só a peça que falta
+        assert r.aplicar_teto_espaco({"P": 10, "M": 3}, 2, 0, 5) == {"P": 5, "M": 3}
+
+
+# ---------------------------------------------------------------------------
+# Vagas: gaveta inteira × meia gaveta e o mapa confirmado (dez/2026)
+# ---------------------------------------------------------------------------
+class TestVagas:
+    @pytest.fixture
+    def params(self):
+        return r.parametros({"reposicao": {
+            "capacidade_gaveta": {"_padrao": 50, "Calça": 35, "Calção": 90, "Short-Saia": 45},
+            "meia_gaveta": ["Calção", " Short-Saia "],
+            "mapa_gavetas": {"Natal": ["CAL", " CCA ", ""], "Vazia": []},
+            "so_arara": {"Moletom": 4, "Nada": None},
+        }})
+
+    def test_meia_gaveta_guarda_a_metade(self, params):
+        assert r.vaga_da_super_categoria(params, "Calça") == 1.0
+        assert r.vaga_da_super_categoria(params, "Calção") == 0.5
+        assert r.capacidade_da_vaga(params, "Calça") == 35
+        assert r.capacidade_da_vaga(params, "Calção") == 45
+        assert r.capacidade_da_vaga(params, "Short-Saia") == 22     # 45 / 2, para baixo
+
+    def test_maxima_nunca_abaixo_da_minima(self):
+        p = r.parametros({"reposicao": {"exposicao_minima": 4, "exposicao_maxima": 3}})
+        assert p["exposicao_maxima"] == 4
+        assert r.parametros({})["exposicao_maxima"] == 3
+
+    def test_mapa_vazio_e_diferente_de_nunca_confirmado(self, params):
+        assert r.mapa_confirmado(params, "Natal") == {"CAL", "CCA"}
+        assert r.mapa_confirmado(params, "Vazia") == set()
+        assert r.mapa_confirmado(params, "Mossoró") is None
+
+    def test_so_arara_nao_usa_gaveta_e_tem_limite_proprio(self, params):
+        assert r.vaga_da_super_categoria(params, "Moletom") == 0
+        assert r.capacidade_da_vaga(params, "Moletom") == 0
+        assert r.arara_maxima(params, "Moletom") == 4
+        assert r.arara_maxima(params, "Calça") == 3
+        assert params["so_arara"] == {"Moletom": 4}
+
+    def test_sobra_de_meia_gaveta_vai_para_quem_cabe(self):
+        # sobra meia: B (inteira) não cabe, C (meia) entra mesmo vendendo menos
+        vaga = {"A": 0.5, "B": 1, "C": 0.5}
+        assert r.sugerir_mapa({"A": 50, "B": 40, "C": 10}, vaga, 1) == {"A", "C"}
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +370,8 @@ class TestProcessarLogistica:
         config_reposicao["reposicao"]["lojas"]["Natal"]["gavetas"] = 0
         df = logistica.processar_logistica(dados_reposicao, config_reposicao, data_hoje=pico)
         natal = df[df["Loja"] == "Natal"]
-        assert (natal["Alvo"] == 2).all()                # sem gaveta: só a arara
+        # sem gaveta: só a arara, que expande até 3 por tamanho quando precisa
+        assert (natal["Alvo"] == natal["AlvoIdeal"].clip(upper=3)).all()
         assert natal["LimitadoPorEspaco"].all()
         ideal_livre = livre[livre["Loja"] == "Natal"].set_index("SKU")["AlvoIdeal"]
         assert natal.set_index("SKU")["AlvoIdeal"].to_dict() == ideal_livre.to_dict()
@@ -332,7 +384,50 @@ class TestProcessarLogistica:
         natal = df[df["Loja"] == "Natal"].set_index("SKU")
         # CAM (P+M, 124/mês em Natal) tem mais fundo que CAL e OUT
         assert natal.loc["CAM-P", "Gavetas"] == 1 and natal.loc["CAM-M", "Gavetas"] == 1
-        assert natal.loc["CAL-P", "Gavetas"] == 0 and natal.loc["CAL-P", "Alvo"] == 2
+        assert natal.loc["CAL-P", "Gavetas"] == 0
+        assert natal.loc["CAL-P", "Alvo"] == min(natal.loc["CAL-P", "AlvoIdeal"], 3)
+
+    def test_meia_gaveta_no_orquestrador(self, dados_reposicao, config_reposicao, pico):
+        rep = config_reposicao["reposicao"]
+        rep["lojas"]["Natal"]["gavetas"] = 1
+        rep["meia_gaveta"] = ["Camiseta"]                 # CAM e OUT são Camiseta; CAL é Calça
+        df = logistica.processar_logistica(dados_reposicao, config_reposicao, data_hoje=pico)
+        natal = df[df["Loja"] == "Natal"].set_index("SKU")
+        # a gaveta vira duas meias: CAM (campeão) e OUT; a Calça pede uma inteira e não cabe
+        assert natal.loc["CAM-P", "Gavetas"] == 0.5 and natal.loc["OUT-P", "Gavetas"] == 0.5
+        assert natal.loc["CAL-P", "Gavetas"] == 0
+
+    def test_mapa_confirmado_manda(self, dados_reposicao, config_reposicao, pico):
+        rep = config_reposicao["reposicao"]
+        rep["lojas"]["Natal"]["gavetas"] = 1
+        rep["mapa_gavetas"] = {"Natal": ["OUT"]}
+        df = logistica.processar_logistica(dados_reposicao, config_reposicao, data_hoje=pico)
+        natal = df[df["Loja"] == "Natal"].set_index("SKU")
+        # o campeão CAM não toma a gaveta: quem manda é o mapa
+        assert natal.loc["OUT-P", "Gavetas"] == 1 and natal.loc["CAM-P", "Gavetas"] == 0
+        assert natal.loc["CAM-P", "Alvo"] == 3
+
+    def test_mapa_nao_depende_do_estoque_nem_do_mes(self, dados_reposicao, config_reposicao, hoje):
+        config_reposicao["reposicao"]["lojas"]["Natal"]["gavetas"] = 1
+        zerado = {**dados_reposicao, "estoque": dados_reposicao["estoque"].assign(saldoFisico=0)}
+        donos = set()
+        for mes in (1, 2, 6, 12):
+            dia = pd.Timestamp(year=hoje.year, month=mes, day=10)
+            for dados in (dados_reposicao, zerado):
+                df = logistica.processar_logistica(dados, config_reposicao, data_hoje=dia)
+                x = df[(df["Loja"] == "Natal") & (df["Gavetas"] > 0)]
+                donos.add(tuple(sorted(x["Modelo"].unique())))
+        assert donos == {("CAM",)}
+
+    def test_so_arara_limita_por_tamanho(self, dados_reposicao, config_reposicao, pico):
+        rep = config_reposicao["reposicao"]
+        rep["lojas"]["Natal"]["gavetas"] = 10
+        rep["so_arara"] = {"Camiseta": 4}
+        df = logistica.processar_logistica(dados_reposicao, config_reposicao, data_hoje=pico)
+        cam = _linha(df, "Natal", "CAM-P")
+        assert cam["AlvoIdeal"] > 4 and cam["Alvo"] == 4 and cam["Gavetas"] == 0
+        # loja sem teto não é limitada
+        assert not df[df["Loja"] == "Mossoró"]["LimitadoPorEspaco"].any()
 
     def test_baixa_usa_cobertura_maior_e_demanda_menor(self, dados_reposicao, config_reposicao, hoje):
         baixa = pd.Timestamp(year=hoje.year, month=6, day=10)
@@ -391,3 +486,118 @@ class TestProcessarLogistica:
         assert _linha(df, "Mossoró", "OUT-P")["MotivoExcesso"] == "Colégio fora do sortimento da loja"
         assert _linha(df, "Natal", "CAM-P")["MotivoExcesso"] == "Acima do que a loja vende em 120 dias"
         assert _linha(df, "Natal", "CAL-P")["MotivoExcesso"] == ""
+
+
+class TestMapaDeGavetas:
+    def _mapa(self, dados, config, pico):
+        df = logistica.processar_logistica(dados, config, data_hoje=pico)
+        return logistica.mapa_de_gavetas(df, "Natal", r.parametros(config)).set_index("Modelo")
+
+    def test_ordem_ocupacao_e_sugestao(self, dados_reposicao, config_reposicao, pico):
+        rep = config_reposicao["reposicao"]
+        rep["lojas"]["Natal"]["gavetas"] = 1
+        rep["meia_gaveta"] = ["Camiseta"]
+        dados = _com_estoque(dados_reposicao, {(REP_CAM_P, REP_DEP_NATAL): 100})
+        m = self._mapa(dados, config_reposicao, pico)
+        assert m.index[0] == "CAM"                         # quem mais vende na alta primeiro
+        assert m.loc["CAM", "Vaga"] == "Meia" and m.loc["CAM", "Capacidade"] == 25
+        assert m.loc["CAM", "NaGaveta"] == 25 and m.loc["CAM", "Ocupacao"] == 100
+        assert m.loc["CAM", "TemGaveta"] and m.loc["OUT", "TemGaveta"]
+        assert not m.loc["CAL", "TemGaveta"]
+
+    def test_gaveta_vazia_segue_reservada_aguardando_cd(self, dados_reposicao, config_reposicao, pico):
+        config_reposicao["reposicao"]["lojas"]["Natal"]["gavetas"] = 1
+        dados = {**dados_reposicao, "estoque": dados_reposicao["estoque"].assign(saldoFisico=0)}
+        m = self._mapa(dados, config_reposicao, pico)
+        assert m.loc["CAM", "TemGaveta"] and m.loc["CAM", "NaGaveta"] == 0
+        assert m.loc["CAM", "Situacao"] == logistica.SIT_SEM_CD
+
+    def test_modelo_do_mapa_que_sumiu_continua_listado(self, dados_reposicao, config_reposicao, pico):
+        rep = config_reposicao["reposicao"]
+        rep["lojas"]["Natal"]["gavetas"] = 2
+        rep["mapa_gavetas"] = {"Natal": ["CAL", "ANTIGO"]}
+        m = self._mapa(dados_reposicao, config_reposicao, pico)
+        assert m.loc["ANTIGO", "TemGaveta"] and m.loc["CAL", "TemGaveta"]
+        assert not m.loc["CAM", "TemGaveta"] and m.loc["CAM", "Sugerido"]
+
+    def test_loja_sem_linhas(self, config_reposicao):
+        vazio = pd.DataFrame(columns=logistica.COLUNAS)
+        assert len(logistica.mapa_de_gavetas(vazio, "Natal", r.parametros(config_reposicao))) == 0
+
+
+class TestAtados:
+    """O CD guarda atados de 5 e a sobra num atado menor (24 = 4×5 + 1×4)."""
+
+    def _um(self, q, folga, cd):
+        return r.separar_em_atados({"N": q}, {"N": folga}, cd, 5)["N"]
+
+    @pytest.mark.parametrize("q, folga, cd, qtd, texto, desfaz", [
+        (2, 9, 25, 5, "1 atado", False),              # sobe para o atado
+        (5, 9, 25, 5, "1 atado", False),              # já fechado
+        (3, 9, 24, 4, "atado de 4", False),           # leva o menor inteiro
+        (7, 9, 24, 9, "1 atado + atado de 4", False),
+        (2, 1, 25, 2, "2 soltas", True),              # não cabe: exato, abre um atado
+        (2, 1, 24, 2, "2 soltas", False),             # solta sai do atado já incompleto
+        (7, 0, 25, 7, "1 atado + 2 soltas", True),
+        (3, 9, 3, 3, "atado de 3", False),            # tudo o que o CD tem
+        (1, 9, 21, 1, "1 solta", False),              # "atado de 1" não existe
+        (0, 9, 25, 0, "", False),
+    ])
+    def test_uma_loja(self, q, folga, cd, qtd, texto, desfaz):
+        s = self._um(q, folga, cd)
+        assert (s["qtd"], s["desfaz"]) == (qtd, desfaz)
+        assert r.descrever_atados(s["atados"], s["menor"], s["soltas"]) == texto
+
+    def test_atado_menor_so_vai_para_uma_loja(self):
+        s = r.separar_em_atados({"N": 4, "M": 4}, {"N": 9, "M": 9}, 9, 5)
+        assert sorted(x["qtd"] for x in s.values()) == [4, 5]
+
+    def test_invariantes(self):
+        for cd in range(0, 28):
+            for n in range(0, 9):
+                for m in range(0, 9):
+                    if n + m > cd:
+                        continue
+                    s = r.separar_em_atados({"N": n, "M": m}, {"N": 3, "M": 99}, cd, 5)
+                    assert s["N"]["qtd"] + s["M"]["qtd"] <= cd
+                    assert n <= s["N"]["qtd"] <= n + 3 and m <= s["M"]["qtd"] < m + 5
+                    assert sum(x["atados"] for x in s.values()) <= cd // 5
+                    for x in s.values():
+                        assert x["atados"] * 5 + x["menor"] + x["soltas"] == x["qtd"]
+
+    def test_desligado(self):
+        assert r.separar_em_atados({"N": 2}, {"N": 9}, 25, 1)["N"]["qtd"] == 2
+
+    def _fila(self, dados, config, pico, gavetas):
+        config["reposicao"]["pecas_por_atado"] = 5
+        if gavetas is not None:
+            config["reposicao"]["lojas"]["Natal"]["gavetas"] = gavetas
+        return logistica.processar_logistica(dados, config, data_hoje=pico)
+
+    def test_fila_fecha_atado_e_nao_cria_excesso(self, dados_reposicao, config_reposicao, pico):
+        df = self._fila(dados_reposicao, config_reposicao, pico, None)
+        s = df[df["Separar"] > 0]
+        vende = s["DemandaJanela"] > 0
+        assert vende.any() and (s.loc[vende, "Separar"] % 5 == 0).all()
+        assert not s.loc[vende, "DesfazAtado"].any()
+        assert (s.loc[~vende, "Separar"] == 2).all()      # sem venda na loja: só a exposição, solta
+        assert (df["Falta"] >= 0).all()
+        # a loja que recebeu o arredondamento não pode aparecer em Recolher
+        recebeu = [(i, d, q) for i, d, q in zip(
+            s["SKU"].map({"CAM-P": REP_CAM_P, "CAM-M": REP_CAM_M, "CAL-P": REP_CAL_P, "OUT-P": REP_OUT_P}),
+            s["Loja"].map({"Natal": REP_DEP_NATAL, "Mossoró": REP_DEP_MOSSORO}), s["Separar"])]
+        depois = logistica.processar_logistica(
+            _com_estoque(dados_reposicao, {(i, d): q for i, d, q in recebeu}), config_reposicao, data_hoje=pico)
+        assert depois["Excesso"].sum() == 0 and depois["Separar"].sum() == 0
+
+    def test_sem_gaveta_respeita_a_arara(self, dados_reposicao, config_reposicao, pico):
+        df = self._fila(dados_reposicao, config_reposicao, pico, 0)
+        n = df[(df["Loja"] == "Natal") & (df["Separar"] > 0)]
+        assert len(n) and (n["Separar"] <= 3).all() and n["DesfazAtado"].all()
+
+    def test_gaveta_nao_estoura(self, dados_reposicao, config_reposicao, pico):
+        config_reposicao["reposicao"]["capacidade_gaveta"] = {"_padrao": 11}
+        df = self._fila(dados_reposicao, config_reposicao, pico, 3)
+        n = df[df["Loja"] == "Natal"]
+        fundo = (n["EstoqueLoja"] + n["Separar"] - 3).clip(lower=0).groupby(n["Modelo"]).sum()
+        assert (fundo <= 11).all()
