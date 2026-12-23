@@ -409,6 +409,7 @@ with st.container(border=True):
     st.subheader(f"{cod} · {t['origem']} → {t['destino']}", help=" · ".join(historia))
     trilha = [ICONE_ETAPA[e].format(n) for n, e in regras.etapas(t)]
     st.markdown(("&nbsp; → &nbsp;".join(trilha) if trilha else ":gray[Cancelada]")
+                + (f" &nbsp;·&nbsp; :gray[{t['modo']}]" if t.get("modo") else "")
                 + (f" &nbsp;·&nbsp; ajuste da {regras.codigo(mae['numero'])}" if mae else ""))
 
     if regras.espera_recebimento(t):

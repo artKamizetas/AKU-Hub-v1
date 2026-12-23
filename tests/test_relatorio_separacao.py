@@ -89,3 +89,11 @@ def test_saldo_do_cd_por_tamanho_com_destaque_no_que_tem_pouco():
 
 def test_sem_saldo_na_fila_nao_mostra_legenda():
     assert "est:" not in rs.montar_html(_fila(), data="2026-10-09")
+
+
+def test_toda_caixinha_tem_espaco_para_anotar_o_separado():
+    com_saldo = rs.montar_html(_fila().assign(EstoqueCentral=40), data="2026-10-09")
+    assert '</small>40</span><span class="est anotar"></span></span>' in com_saldo   # à direita do estoque
+    for doc in (com_saldo, rs.montar_html(_fila(), data="2026-10-09")):
+        assert doc.count('<span class="est anotar"></span>') == 7      # um por tamanho a separar
+        assert "Espaço em branco" in doc

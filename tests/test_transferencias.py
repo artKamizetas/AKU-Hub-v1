@@ -592,3 +592,10 @@ def test_observacao_do_bling_leva_so_o_primeiro_nome():
     assert r.observacao(t, "Diogo Cacho") == "Transferência T-0012: CD → Natal (Diogo)"
     assert r.observacao(t, "maria.silva@x.com").endswith("(Maria)")      # sem nome no cadastro
     assert r.observacao(t, "") == "Transferência T-0012: CD → Natal"
+
+
+def test_modo_do_lote_fica_na_transferencia():
+    repo = TransfFake()
+    cd, loja = {"nome": "CD", "deposito_id": "1"}, {"nome": "Natal", "deposito_id": "2"}
+    assert repo.criar(cd, loja, [], "u", r.AVULSA, modo="Encher gavetas")["modo"] == "Encher gavetas"
+    assert "modo" not in repo.criar(cd, loja, [], "u", r.AVULSA)

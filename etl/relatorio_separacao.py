@@ -70,7 +70,7 @@ _ESTILO = """
   .sep td.c-produto { font-size: 10px; }
   .sep .c-total { width: 38px; }
   .sep td.modelo { font-size: 10.5px; white-space: normal; }
-  /* Caixinha: tamanho + quantidade em destaque | estoque do CD em letra fina */
+  /* Caixinha: tamanho + quantidade em destaque | estoque do CD em letra fina | espaço para anotar à mão */
   .t { display: inline-flex; border: 1px solid #888; border-radius: 3px; margin: 1px 3px 1px 0;
        vertical-align: middle; white-space: nowrap; }
   .t .tirar { display: flex; align-items: center; gap: 4px; padding: 0 4px; font-size: 13px;
@@ -90,11 +90,12 @@ _ESTILO = """
 
 
 def _tamanho_html(tamanho, qtd: int, no_cd, pouco: int) -> str:
-    """Caixinha de um tamanho: quanto separar em destaque | estoque do CD."""
+    """Caixinha de um tamanho: quanto separar em destaque | estoque do CD | espaço para anotar o separado."""
     tem_pouco = no_cd is not None and no_cd <= pouco
     estoque = f'<span class="est"><small>est:</small>{no_cd}</span>' if no_cd is not None else ""
     return (f'<span class="t{" pouco" if tem_pouco else ""}"><span class="tirar">'
-            f'{html.escape(str(tamanho))}<span class="qtd">{qtd}</span></span>{estoque}</span>')
+            f'{html.escape(str(tamanho))}<span class="qtd">{qtd}</span></span>{estoque}'
+            '<span class="est anotar"></span></span>')
 
 
 def _secao_loja(loja: str, linhas: list, data_texto: str, pouco: int, codigo: str = "") -> str:
@@ -107,11 +108,13 @@ def _secao_loja(loja: str, linhas: list, data_texto: str, pouco: int, codigo: st
         f"<b>{total}</b> peças · {len(linhas)} modelos</div>",
         "</header>",
     ]
+    legenda = ("Número grande = quantas separar. <b>Espaço em branco</b> = escreva quantas você separou de fato "
+               "(0 se não encontrou).")
     if any(l["no_cd"] for l in linhas):
-        partes.append(
-            '<p class="legenda">Número grande = quantas separar. <b>est:</b> = estoque do tamanho no CD '
-            f"antes de separar. Borda grossa = tem pouco (até {pouco}): procure também entre os outros "
-            "tamanhos do modelo no nicho antes de marcar como não encontrado.</p>")
+        legenda += (" <b>est:</b> = estoque do tamanho no CD antes de separar. "
+                    f"Borda grossa = tem pouco (até {pouco}): procure também entre os outros "
+                    "tamanhos do modelo no nicho antes de marcar como não encontrado.")
+    partes.append(f'<p class="legenda">{legenda}</p>')
     colegio_atual = None
     for linha in linhas:
         if linha["colegio"] != colegio_atual:
@@ -122,7 +125,7 @@ def _secao_loja(loja: str, linhas: list, data_texto: str, pouco: int, codigo: st
             partes.append(f"<h2>{html.escape(str(colegio_atual) or 'Sem colégio')} — {pecas} peças</h2>")
             partes.append(
                 '<table class="sep"><thead><tr><th class="c-modelo">Modelo</th>'
-                '<th class="c-produto">Produto</th><th>Tamanho · separar · estoque</th>'
+                '<th class="c-produto">Produto</th><th>Tamanho · separar · estoque · separado</th>'
                 '<th class="total c-total">Total</th><th class="ok">OK</th></tr></thead><tbody>')
         tamanhos = "".join(_tamanho_html(t, q, linha["no_cd"].get(t), pouco) for t, q in linha["tamanhos"])
         partes.append(
