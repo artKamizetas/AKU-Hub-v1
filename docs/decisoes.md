@@ -16,6 +16,33 @@ Aumentar a cobertura não bastava: a 15 dias 18 de 54 gavetas passavam de 80%; e
 Encher nunca tira a cobertura de outra loja nem passa do que a loja vende na alta. Espaço de SKU com saldo
 negativo fica guardado.
 
+## 2026-12 · Daily: venda na loja errada, meta de hoje e situação por loja
+**O caso:** na tarde de 14/12/2026, 23 pedidos (R$ 9.103) de seis vendedoras de Natal
+saíram no Bling como Mossoró. Mossoró aparecia com Diamante batido e Natal ficava sem a
+venda. Houve caso parecido em 12/05/2026.
+
+**Decisão do Diogo:** a venda registrada errado **aparece no painel, mas não conta** para
+a meta da loja nem dos vendedores. Uma chave na tela (`conta_na_meta`, desligada por
+padrão) permite contar, por decisão gerencial. **Por que não corrigir no Bling:** os
+pedidos já têm nota e parcelas; a correção é só de leitura do Daily. **Por que o app não
+corrige sozinho:** pode ser a loja ou o vendedor que está errado. Os pedidos de Natal em nome
+do Marcos (supervisor de Mossoró, que também vende e tem meta) são de Natal com o vendedor
+errado: contam para a loja e para nenhum vendedor. O app avisa ("Erro provável" com 2+
+vendedores no mesmo dia) e o admin responde: loja errada, vendedor errado ou está certo.
+A Reposição de Loja ainda lê a loja do Bling.
+
+**Também mudou:** seção *Meta de hoje* no topo; situação de cada loja sob os KPIs (o total
+dizia "fecharia em Prata" com Natal abaixo); o dia fecha 30 min após o fechamento (17h; sábado
+16h, horário novo desde 16/12); hora local em vez da do servidor (UTC no Cloud); nível e linhas
+de meta do histórico só em mês com meta cadastrada; "PA na prática" em três grupos que somam 100.
+
+- **Card do vendedor com fundo pastel pelo ritmo** (azul 💎, amarelo 🥇, cinza 🥈, rosado
+  abaixo da Prata; neutro se parado ou sem meta). Segue o RITMO, não o nível já batido; em
+  mês fechado, o nível em que fechou. Tons claros porque no aperto a maioria fica abaixo
+  da Prata, e o emoji com o texto continua (cor nunca é o único sinal). É CSS porque o
+  `st.container` não tem cor de fundo; se um upgrade do Streamlit mudar as classes, o card
+  só volta a ser branco.
+
 ## 2026-12 · Transferências entre depósitos no Hub
 A tela de transferência em lote do Bling é ruim, e o Hub já sabia o que mandar mas esquecia assim que
 imprimia. **Decisão (Diogo):** a fila Separar vira uma transferência salva (rascunho → separação →

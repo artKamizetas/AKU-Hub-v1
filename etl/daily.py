@@ -15,9 +15,9 @@ Uso:
 """
 
 import pandas as pd
-from datetime import datetime
 
 from etl import demanda
+from etl import loja_trocada
 from etl import metas
 
 
@@ -88,6 +88,32 @@ def hora_da_venda(data: pd.Series, criado: pd.Series) -> pd.Series:
     minuto = criado.dt.floor("min")
     em_lote = minuto.map(minuto.value_counts()).fillna(0) >= LOTE_RECARGA_POR_MINUTO
     return criado.where(mesmo_dia & ~em_lote)
+
+
+def perfil_do_dia(vendas: pd.DataFrame, dia, desde=None, n: int = 8) -> tuple:
+    """
+    Que fração do dia sai em cada hora, nas `n` últimas vezes do MESMO dia da
+    semana antes de `dia` (`desde` = início do horário atual da loja). Fração, não
+    R$: em dezembro os sábados anteriores são da baixa e o valor enganaria.
+    Retorna (perfil por hora, nº de dias usados); vazio com menos de 2 dias.
+    """
+    base = vendas[vendas["Hora Venda"].notna()]
+    dias = base["Data"].dt.date
+    anteriores = sorted({d for d in dias.unique()
+                         if d.weekday() == dia.weekday() and d < dia
+                         and (desde is None or d >= desde)}, reverse=True)[:n]
+    vazio = pd.Series(dtype=float)
+    if len(anteriores) < 2:      # 1 dia não é perfil — é um dia
+        return vazio, 0
+    base = base[dias.isin(anteriores)]
+    ref = base.groupby(base["Hora Venda"].dt.hour)["Valor"].sum()
+    return ((ref / ref.sum()) if ref.sum() > 0 else vazio), len(anteriores)
+
+
+def fracao_do_dia(perfil: pd.Series, momento) -> float:
+    """Quanto do dia típico já passou em `momento` (0 a 1)."""
+    return float(perfil[perfil.index < momento.hour].sum()
+                 + perfil.get(momento.hour, 0.0) * momento.minute / 60)
 
 
 # Dias de loja FECHADOS sem venda a partir dos quais o card do vendedor
@@ -192,7 +218,9 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
     Retorna:
         (df_detalhado, df_metas_loja, df_metas_vendedor)
 
-        df_detalhado: cada pedido enriquecido com Vendedor, Loja, Situação, Colégio
+        df_detalhado: cada pedido enriquecido com Vendedor, Loja, Situação, Colégio.
+            Traz TODAS as vendas; quem compara com meta filtra `~Fora da Meta`
+            (venda registrada na loja errada — etl/loja_trocada.py)
         df_metas_loja: resumo por loja (+ linha TOTAL) com metas Prata/Ouro/
             Diamante de Faturamento e PA, nível, falta, projeção
         df_metas_vendedor: idem por vendedor, com meta DERIVADA por rateio
@@ -227,8 +255,11 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
     # ---------------------------------------------------------------
     # 2. Enriquecer Itens com dados do Pedido e Produto
     # ---------------------------------------------------------------
-    ped = pedidos.drop_duplicates(subset=["ID"]).copy()
+    # Venda registrada na loja errada (confirmada pelo admin) vai para a loja certa.
+    ped = loja_trocada.aplicar(pedidos.drop_duplicates(subset=["ID"]), config)
     ped["NomeLoja"] = ped["Loja ID"].map(map_loja).fillna("Loja " + ped["Loja ID"])
+    ped["NomeVendedorBling"] = ped["Vendedor Bling"].map(map_vend).fillna("Vend " + ped["Vendedor Bling"])
+    map_vend[loja_trocada.ID_SEM_DONO] = loja_trocada.NOME_SEM_DONO
     ped["NomeVendedor"] = ped["Vendedor"].map(map_vend).fillna("Vend " + ped["Vendedor"])
     ped["Situacao"] = ped["id_situacao"].map(map_sit).fillna("Sit " + ped["id_situacao"].astype(str))
     ped["LojaConfig"] = ped["Loja ID"].map(map_id_nome).fillna("")
@@ -237,7 +268,9 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
 
     ped_cols = ped[["ID", "Data", "NomeLoja", "NomeVendedor", "Vendedor", "Cliente",
                      "Pedido", "Situacao", "id_situacao", "Loja ID", "LojaConfig", "Desconto",
-                     "Hora Venda"]].rename(columns={"ID": "ID_pedido", "Vendedor": "VendedorID"})
+                     "Hora Venda", "Loja Bling", "Loja Trocada", "Fora da Meta",
+                     "Loja Conferida", "Vendedor Errado", "NomeVendedorBling"]].rename(
+        columns={"ID": "ID_pedido", "Vendedor": "VendedorID", "NomeVendedorBling": "Vendedor Bling"})
 
     # Enriquecer itens com colégio
     itens_c = itens.copy()
@@ -294,7 +327,7 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
     # ---------------------------------------------------------------
     # 4. Competência (mês de referência das metas — pode ser um mês fechado)
     # ---------------------------------------------------------------
-    hoje = datetime.now()
+    hoje = metas.agora_na_loja()
     competencia_atual = metas.chave_competencia(hoje.year, hoje.month)
     if competencia is None:
         competencia = competencia_atual
@@ -314,7 +347,13 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
 
     mask_mes = (df_detalhado["Data"].dt.month == mes_c) & (df_detalhado["Data"].dt.year == ano_c)
     mask_sit = df_detalhado["id_situacao"].isin(situacoes_venda)
-    vendas_mes = df_detalhado[mask_mes & mask_sit]
+    # Venda corrigida de loja pode não contar para a meta (regra do gestor):
+    # sai de TODO número de meta e volta como "Fora Meta", à vista.
+    vendas_todas = df_detalhado[mask_mes & mask_sit]
+    vendas_mes = vendas_todas[~vendas_todas["Fora da Meta"]]
+    _fora = vendas_todas[vendas_todas["Fora da Meta"]]
+    fora_loja = _fora.groupby("Loja ID")["Valor"].sum().to_dict()
+    fora_vend = _fora.groupby("VendedorID")["Valor"].sum().to_dict()
 
     # ---------------------------------------------------------------
     # 5. Metas por Loja (+ linha TOTAL)
@@ -334,6 +373,7 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
         linha = {"Loja": nome_loja}
         linha.update(_linha_resumo(vendido, pecas, n_pedidos, desconto,
                                     m["faturamento"], m["pa"], *_dias([nome_loja]), m["origem"]))
+        linha["Fora Meta"] = float(fora_loja.get(id_loja, 0.0))
         linhas_loja.append(linha)
 
     # Linha TOTAL: soma direta do realizado; meta agregada via etl/metas.py
@@ -349,6 +389,7 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
     linha_total.update(_linha_resumo(agg_fat["vendido"], agg_pa["pecas"], agg_pa["pedidos"], total_desconto,
                                       agg_fat["metas"], agg_pa["metas"], *_dias(list(calendarios)),
                                       "agregada"))
+    linha_total["Fora Meta"] = sum(r["Fora Meta"] for r in linhas_loja)
     linhas_loja.append(linha_total)
 
     df_metas_loja = pd.DataFrame(linhas_loja)
@@ -367,7 +408,8 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
     else:
         realizado_vendedor = {}
 
-    vendedor_ids = set(realizado_vendedor.keys()) | set(atrib.keys())
+    vendedor_ids = set(realizado_vendedor.keys()) | set(fora_vend) | set(atrib.keys())
+    vendedor_ids.discard(loja_trocada.ID_SEM_DONO)     # sem dono: só a loja conta
     linhas_vend = []
     for vid in sorted(vendedor_ids):
         dado = realizado_vendedor.get(vid, {"Vendido": 0.0, "Pecas": 0.0, "Desconto": 0.0, "Pedidos": 0.0})
@@ -398,6 +440,7 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
                  "Inicio Dia": ini_v, "Fim Dia": fim_v}
         linha.update(_linha_resumo(float(dado["Vendido"]), float(dado["Pecas"]), float(dado["Pedidos"]),
                                     float(dado["Desconto"]), fat_m, pa_m, dias_dec_v, dias_tot_v, origem))
+        linha["Fora Meta"] = float(fora_vend.get(vid, 0.0))
         linhas_vend.append(linha)
 
     df_metas_vendedor = pd.DataFrame(linhas_vend)

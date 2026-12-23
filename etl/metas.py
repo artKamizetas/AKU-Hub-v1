@@ -22,7 +22,8 @@ Uso:
                                        dias_decorridos=dec, dias_totais=tot)
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 NIVEIS = ("prata", "ouro", "diamante")
 NOMES_NIVEL = {"prata": "Prata", "ouro": "Ouro", "diamante": "Diamante"}
@@ -425,10 +426,10 @@ def calendario_da_loja(config: dict, loja: str) -> dict:
 
 
 # Dia da semana cujo HORÁRIO mudou, e desde quando: {dia: "AAAA-MM-DD", …}.
-# O sábado era de meio período e passa a ser o dia inteiro em 15/12/2026. O
+# O sábado era de meio período e passou a ir até as 16h em 16/12/2026. O
 # perfil hora a hora do dia típico (Daily) só pode comparar dias do MESMO
 # horário. Sobrescrevível por daily.calendario.horario_mudou_em.
-MUDANCA_HORARIO_PADRAO = {"sabado": "2026-12-15"}
+MUDANCA_HORARIO_PADRAO = {"sabado": "2026-12-16"}
 _DIA_DA_SEMANA = {"segunda": 0, "terca": 1, "terça": 1, "quarta": 2, "quinta": 3,
                   "sexta": 4, "sabado": 5, "sábado": 5, "domingo": 6}
 
@@ -447,6 +448,34 @@ def inicio_do_horario(config: dict, dia: date):
              if _DIA_DA_SEMANA.get(str(nome).strip().lower()) == dia.weekday()]
     vigentes = [d for d in datas if d <= dia]
     return max(vigentes) if vigentes else None
+
+
+# Hora em que a loja FECHA (seg–sex 8h–17h, sábado 8h–16h, desde 16/12/2026).
+# Sobrescrevível por daily.calendario.fechamento = {"semana": 17, "sabado": 16}.
+FECHAMENTO_PADRAO = {"semana": 17, "sabado": 16}
+# A última venda é registrada até ~30 min depois de a porta fechar (17:30 em 15/12).
+TOLERANCIA_FECHAMENTO = timedelta(minutes=30)
+FUSO_LOJA = ZoneInfo("America/Fortaleza")
+
+
+def agora_na_loja() -> datetime:
+    """Hora de Natal/Mossoró, sem fuso. O servidor do Cloud roda em UTC: a
+    partir das 21h o `date.today()` dele já é amanhã."""
+    return datetime.now(FUSO_LOJA).replace(tzinfo=None)
+
+
+def dia_encerrado(config: dict, dia: date, momento: datetime) -> bool:
+    """
+    As vendas de `dia` estão completas num dado lido em `momento`? Passe a hora
+    da LEITURA, não a do relógio: às 18h, um dado das 16h50 ainda é parcial.
+    """
+    if momento.date() != dia:
+        return momento.date() > dia
+    cal = ((config or {}).get("daily") or {}).get("calendario") or {}
+    horas = {**FECHAMENTO_PADRAO, **(cal.get("fechamento") or {})}
+    hora = float(horas["sabado" if dia.weekday() == 5 else "semana"])
+    fecha = datetime(dia.year, dia.month, dia.day) + timedelta(hours=hora)
+    return momento >= fecha + TOLERANCIA_FECHAMENTO
 
 
 def loja_aberta(dia: date, calendario: dict) -> bool:

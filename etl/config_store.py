@@ -37,7 +37,8 @@ CHAVES_PARAMETROS = {
     "vm": None,           # LEGADO: só trafega o que já estava gravado até a Reposição ser salva
     "colegios": None,
     "colegios_alias": None,
-    "daily": ["metas", "metas_mensais", "vendedores_loja", "niveis_vendedor", "status_ids"],  # situacoes_venda é estrutural
+    "daily": ["metas", "metas_mensais", "vendedores_loja", "niveis_vendedor", "status_ids",
+              "loja_trocada"],  # situacoes_venda é estrutural
     "fabrica": ["crescimento_pct", "cobertura_meses", "correcao_manual"],
     "demanda": ["janela_alta", "nivel_servico_alta", "nivel_servico_baixa",
                 "variacao_demanda", "aplicar_crescimento_fabrica",
@@ -53,6 +54,7 @@ CAMINHOS_SUBSTITUICAO = {
     "colegios", "colegios_alias", "grupo_segmento", "excecoes_sku",
     "planejamento.cobertura_override",
     "daily.metas_mensais", "daily.vendedores_loja", "daily.niveis_vendedor",
+    "daily.loja_trocada",
     "reposicao.lojas", "reposicao.capacidade_gaveta", "reposicao.sortimento",
     "reposicao.mapa_gavetas", "reposicao.so_arara",
 }
@@ -154,3 +156,15 @@ class RepositorioParametros:
                         {"dados": dados, "atualizado_em": agora,
                          "atualizado_por": usuario})
         self._inserir(TAB_HISTORICO, {"dados": dados, "criado_por": usuario})
+
+    def atualizar_chave(self, bloco: str, chave: str, fn, usuario: str) -> None:
+        """
+        Relê o estado do banco, troca só `bloco.chave` por `fn(valor atual)` e
+        grava. Para telas que mudam UMA coisa fora das Configurações: gravar o
+        config em cache (até 5 min) desfaria o que outro admin acabou de salvar.
+        """
+        dados = self.ler()
+        sub = dict(dados.get(bloco) or {})
+        sub[chave] = fn(sub.get(chave))
+        dados[bloco] = sub
+        self.salvar(dados, usuario)
