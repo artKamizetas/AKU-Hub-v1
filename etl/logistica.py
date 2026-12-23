@@ -75,8 +75,16 @@ def _resumo_em_transito(em_transito) -> tuple:
     return qtd, chegada
 
 
+def _necessidade(linha: dict) -> int:
+    """Peças até o alvo. Saldo negativo (loja ou CD) = sem sugestão até corrigir."""
+    if linha["EstoqueLoja"] < 0 or linha["EstoqueCentral"] < 0:
+        return 0
+    return max(linha["Alvo"] - int(math.floor(linha["_est"])), 0)
+
+
 def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = None,
-                        data_hoje=None, movimentos: tuple = None) -> pd.DataFrame:
+                        data_hoje=None, movimentos: tuple = None,
+                        encher: bool = False, cobertura_dias: int = None) -> pd.DataFrame:
     """
     Fila de reposição por loja × SKU (colunas em `COLUNAS`).
 
@@ -89,10 +97,18 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
     sai já DESCONTADO do reservado (é o que dá para mandar) e a loja conta o que está
     a caminho (`EmTransferencia`), senão a mesma peça seria sugerida duas vezes.
 
+    `encher`: objetivo do lote. False = cobrir os próximos dias; True = além disso,
+    lotar a vaga de quem tem gaveta com o que o CD tem, sem tirar o que a cobertura
+    de nenhuma loja precisa (`reposicao.alvos_para_encher`). Loja sem gaveta
+    cadastrada e produto só de arara seguem pela cobertura.
+    `cobertura_dias`: troca, só nesta conta, a cobertura da fase configurada.
+
     Só entram linhas que importam: SKU do sortimento da loja, ou com saldo na loja.
     """
     data_hoje = pd.Timestamp.now().normalize() if data_hoje is None else pd.Timestamp(data_hoje).normalize()
     params = reposicao.parametros(config)
+    if cobertura_dias:
+        params["cobertura_dias_alta"] = params["cobertura_dias_baixa"] = int(cobertura_dias)
     cfg_dep = config["depositos"]
     lojas_cfg = cfg_dep["lojas"]
     nomes_lojas = [l["nome"] for l in lojas_cfg]
@@ -154,7 +170,8 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
     fracoes_horizonte = demanda.fracionar_janela_por_mes(data_hoje, data_hoje + timedelta(days=horizonte))
 
     atado = int(params["pecas_por_atado"] or 0)
-    arara_de, folga_gaveta = {}, {}      # (loja, modelo) → limite por tamanho · peças livres na gaveta
+    # (loja, modelo) → limite por tamanho na arara · peças que a vaga guarda · peças livres nela
+    arara_de, capacidade_de, folga_gaveta = {}, {}, {}
 
     # ---------------- 1ª passada: alvo por loja (com teto de espaço) ----------------
     linhas = {}                          # (loja, id_produto) → dict da linha
@@ -236,17 +253,45 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
                 linha["Alvo"] = alvo
                 linha["Gavetas"] = vaga[modelo] if tem else 0.0
                 linha["LimitadoPorEspaco"] = alvo < alvos[idp]
-            # Espaço que sobra para arredondar ao atado: cada tamanho já reserva o seu
-            # alvo, então fechar o atado de um nunca toma o lugar de outro que está em falta.
+            onde_cabe = (nome, modelo)
             if n_gavetas is None:
-                arara_de[nome, modelo], folga_gaveta[nome, modelo] = 0, math.inf
+                arara_de[onde_cabe], capacidade_de[onde_cabe] = 0, math.inf
             else:
-                arara = reposicao.arara_maxima(params, sc)
-                no_fundo = sum(max(max(l["_est"], l["Alvo"]) - arara, 0)
-                               for (n, _), l in linhas.items() if n == nome and l["Modelo"] == modelo)
-                capacidade = reposicao.capacidade_da_vaga(params, sc) if tem else 0
-                arara_de[nome, modelo] = arara
-                folga_gaveta[nome, modelo] = max(capacidade - no_fundo, 0)
+                arara_de[onde_cabe] = reposicao.arara_maxima(params, sc)
+                capacidade_de[onde_cabe] = reposicao.capacidade_da_vaga(params, sc) if tem else 0
+
+    do_modelo = {}                       # (loja, modelo) → linhas
+    for (nome, _), linha in linhas.items():
+        do_modelo.setdefault((nome, linha["Modelo"]), []).append(linha)
+
+    if encher:
+        # O que sobra no CD depois da cobertura de TODAS as lojas: encher uma não esvazia a outra
+        livre_cd = {}
+        for (_, idp), linha in linhas.items():
+            livre_cd[idp] = livre_cd.get(idp, max(linha["EstoqueCentral"], 0)) - _necessidade(linha)
+        for (nome, modelo), do_mod in do_modelo.items():
+            vaga_cap = capacidade_de.get((nome, modelo), 0)
+            if not vaga_cap or math.isinf(vaga_cap):
+                continue
+            entram = {l["ID_produto"]: l for l in do_mod if l["AlvoIdeal"] > 0}
+            fora = sum(max(l["_est"], 0) for l in do_mod if l["AlvoIdeal"] <= 0)   # ocupa lugar
+            novos = reposicao.alvos_para_encher({
+                idp: {"tera": (l["_est"] + min(_necessidade(l), max(l["EstoqueCentral"], 0))
+                               if l["EstoqueLoja"] >= 0 else l["Alvo"]), "alvo": l["Alvo"],
+                      "extra": max(int(livre_cd[idp]), 0) if l["EstoqueLoja"] >= 0 else 0,
+                      "venda": min(l["DemandaAlta"], l["_dem_horizonte"])}
+                for idp, l in entram.items()}, vaga_cap + exposicao * len(entram) - fora)
+            for idp, alvo in novos.items():
+                antes = _necessidade(entram[idp])
+                entram[idp]["Alvo"] = alvo
+                entram[idp]["LimitadoPorEspaco"] = alvo < entram[idp]["AlvoIdeal"]
+                livre_cd[idp] -= _necessidade(entram[idp]) - antes
+
+    # Espaço que sobra para arredondar ao atado: cada tamanho já reserva o seu
+    # alvo, então fechar o atado de um nunca toma o lugar de outro que está em falta.
+    for onde_cabe, capacidade in capacidade_de.items():
+        no_fundo = sum(max(max(l["_est"], l["Alvo"]) - arara_de[onde_cabe], 0) for l in do_modelo[onde_cabe])
+        folga_gaveta[onde_cabe] = max(capacidade - no_fundo, 0)
 
     # ---------------- 2ª passada: rateio do CD entre as lojas ----------------
     por_produto = {}
@@ -260,9 +305,7 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
         necessidades, estoques, vendas = {}, {}, {}
         for nome in lojas_do_sku:
             linha = linhas[(nome, idp)]
-            negativo = linha["EstoqueLoja"] < 0 or linha["EstoqueCentral"] < 0
-            linha["Necessidade"] = 0 if negativo else max(
-                linha["Alvo"] - int(math.floor(linha["_est"])), 0)
+            linha["Necessidade"] = _necessidade(linha)
             necessidades[nome] = linha["Necessidade"]
             estoques[nome] = linha["_est"]
             vendas[nome] = linha["_venda_diaria"]

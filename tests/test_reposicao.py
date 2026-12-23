@@ -601,3 +601,62 @@ class TestAtados:
         n = df[df["Loja"] == "Natal"]
         fundo = (n["EstoqueLoja"] + n["Separar"] - 3).clip(lower=0).groupby(n["Modelo"]).sum()
         assert (fundo <= 11).all()
+
+
+# =================================================================
+# ENCHER GAVETAS — o segundo objetivo do lote
+# =================================================================
+def _sku(tera=0, alvo=0, extra=99, venda=50):
+    return {"tera": tera, "alvo": alvo, "extra": extra, "venda": venda}
+
+
+def test_encher_lota_o_espaco_na_proporcao_da_venda():
+    novos = r.alvos_para_encher({"P": _sku(venda=30), "M": _sku(venda=60)}, 30)
+    assert sum(novos.values()) == 30 and novos == {"P": 10, "M": 20}
+
+
+def test_encher_tamanho_sem_cd_cede_o_lugar():
+    assert r.alvos_para_encher({"P": _sku(alvo=5, extra=0), "M": _sku()}, 20) == {"P": 5, "M": 20}
+
+
+def test_encher_nao_passa_da_venda_nem_desce_o_alvo():
+    assert r.alvos_para_encher({"P": _sku(venda=4), "M": _sku(venda=0)}, 50) == {"P": 4, "M": 0}
+    assert r.alvos_para_encher({"P": _sku(tera=40, alvo=8)}, 20) == {"P": 8}      # já cheia
+
+
+def _com_gaveta(config):
+    config["reposicao"] = {**config["reposicao"], "capacidade_gaveta": {"_padrao": 40},
+                           "lojas": {"Natal": {"prazo_entrega_dias": 1, "gavetas": 1}, "Mossoró": {"prazo_entrega_dias": 2}},
+                           "mapa_gavetas": {"Natal": ["CAM"]}}
+    return config
+
+
+def test_orquestrador_enche_so_quem_tem_gaveta_e_protege_a_outra_loja(dados_reposicao, config_reposicao, hoje):
+    c = _com_gaveta(config_reposicao)
+    dia = pd.Timestamp(year=hoje.year, month=1, day=5)
+    antes = logistica.processar_logistica(dados_reposicao, c, data_hoje=dia).set_index(["Loja", "SKU"])
+    cheio = logistica.processar_logistica(dados_reposicao, c, data_hoje=dia, encher=True).set_index(["Loja", "SKU"])
+    cam = [("Natal", "CAM-P"), ("Natal", "CAM-M")]
+    assert cheio.loc[cam, "Separar"].sum() == 44 > antes.loc[cam, "Separar"].sum()        # 40 + 2 por tamanho
+    outros = [k for k in antes.index if k not in cam]
+    assert (cheio.loc[outros, "Separar"] == antes.loc[outros, "Separar"]).all()
+
+
+def test_encher_com_cd_curto_nao_tira_da_cobertura_da_outra_loja(dados_reposicao, config_reposicao, hoje):
+    c = _com_gaveta(config_reposicao)
+    dia = pd.Timestamp(year=hoje.year, month=1, day=5)
+    normal = logistica.processar_logistica(dados_reposicao, c, data_hoje=dia).set_index(["Loja", "SKU"])
+    precisam = int(normal.xs("CAM-P", level="SKU")["Necessidade"].sum())
+    est = dados_reposicao["estoque"]
+    dados_reposicao["estoque"] = est.assign(saldoFisico=[
+        precisam + 3 if p == REP_CAM_P and str(dep) == REP_DEP_CD else s
+        for p, dep, s in zip(est["ID_produto"], est["ID_deposito"], est["saldoFisico"])])
+    cheio = logistica.processar_logistica(dados_reposicao, c, data_hoje=dia, encher=True).set_index(["Loja", "SKU"])
+    assert cheio.loc[("Mossoró", "CAM-P"), "Separar"] == normal.loc[("Mossoró", "CAM-P"), "Separar"]
+    assert cheio.xs("CAM-P", level="SKU")["Separar"].sum() == precisam + 3
+
+
+def test_cobertura_do_lote_troca_so_nesta_conta(dados_reposicao, config_reposicao, hoje):
+    dia = pd.Timestamp(year=hoje.year, month=1, day=5)
+    dez = logistica.processar_logistica(dados_reposicao, config_reposicao, data_hoje=dia, cobertura_dias=10)
+    assert set(dez["JanelaDias"]) == {11, 12} and config_reposicao["reposicao"]["cobertura_dias_alta"] == 3

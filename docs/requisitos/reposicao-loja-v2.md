@@ -160,7 +160,8 @@ a operação. O bloco antigo `vm.*` e `logistica.vm_padrao` não têm mais leito
   `Tudo`), com memória de cálculo e ocupação das gavetas em expanders.
 - **Papel (`etl/relatorio_separacao.py`)** — separar: documento A4, uma página por loja,
   agrupado por Colégio → Modelo, tamanhos lado a lado, total e caixa de conferência. Cada tamanho
-  é uma caixinha: quantidade a separar em destaque | **estoque do CD** ("est:") em letra fina; com
+  é uma caixinha: quantidade a separar em destaque | **estoque do CD** ("est:") em letra fina |
+  **espaço em branco** para o operador escrever quantas separou de fato; com
   até um atado, borda grossa — os nichos misturam tamanhos do mesmo modelo, e é aí que o operador
   precisa procurar. Colunas de largura fixa. Os atados aparecem só na tela. Segue a
   loja e os filtros da tela. Imprimir (iframe que chama a impressão do navegador) ou baixar o HTML.
@@ -182,3 +183,10 @@ entregar a tabela. O Simulador de Produção **não** muda nesta entrega
   aparece em Recolher com o motivo "Sem venda na rede (produto novo ou parado)".
 - Transferência **entre lojas**; movimentar estoque a partir da tela.
 - Filtro por situação do pedido (o motor de demanda não filtra; nas lojas os não-atendidos são <0,3%).
+
+## Objetivo do lote (dez/2026)
+- **Repor por cobertura:** alvo = venda dos próximos dias + segurança, limitado pelo espaço.
+- **Encher gavetas:** o mesmo alvo, elevado até lotar a vaga + 2 peças por tamanho na arara. Usa só a sobra do CD
+  depois da cobertura de todas as lojas; teto por tamanho = menor entre a venda da alta e a do horizonte de
+  recolhimento. Loja sem gavetas cadastradas e produto só de arara seguem pela cobertura.
+- Os dias de cobertura podem ser trocados por lote na tela, sem mexer na configuração.

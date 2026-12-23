@@ -10,7 +10,7 @@ import pandas as pd
 
 from pedidos.repositorio import (
     GatewayApp, MigracaoPendente, TransicaoInvalida,
-    _agora_iso, _conn_app, _e_tabela_ausente, _e_violacao_unique, _ler_com_retry, ItemJaExiste,
+    _agora_iso, _conn_app, _e_tabela_ausente, _e_coluna_ausente, _e_violacao_unique, _ler_com_retry, ItemJaExiste,
 )
 from transferencias import regras
 
@@ -69,10 +69,11 @@ class RepositorioTransferencias(GatewayApp):
 
     # ---- escrita ----
     def criar(self, origem: dict, destino: dict, itens: list, usuario: str,
-              tipo: str = regras.REPOSICAO, vinculo_id: str = None) -> dict:
+              tipo: str = regras.REPOSICAO, vinculo_id: str = None, modo: str = "") -> dict:
         """
         `origem`/`destino` = {nome, deposito_id}. Falhou nos itens → apaga o cabeçalho.
         Só a AVULSA nasce vazia (os produtos são incluídos na tela).
+        `modo`: com que objetivo o lote foi calculado (informativo, DDL 013).
         """
         if not itens and tipo != regras.AVULSA:
             raise ValueError("Nada a transferir.")
@@ -81,10 +82,19 @@ class RepositorioTransferencias(GatewayApp):
         extra = {} if tipo == regras.REPOSICAO else {"tipo": tipo, "vinculo_id": vinculo_id}
         if tipo in regras.DE_DIVERGENCIA:
             extra["recebimento"] = regras.NAO_SE_APLICA
-        cab = self._inserir(TAB, {
+        if modo:
+            extra["modo"] = modo
+        linha = {
             "origem": origem["nome"], "origem_deposito_id": str(origem["deposito_id"]),
             "destino": destino["nome"], "destino_deposito_id": str(destino["deposito_id"]),
-            "criado_por": usuario, "atualizado_por": usuario, **extra})[0]
+            "criado_por": usuario, "atualizado_por": usuario, **extra}
+        try:
+            cab = self._inserir(TAB, linha)[0]
+        except Exception as exc:
+            if "modo" not in linha or not _e_coluna_ausente(exc):
+                raise
+            linha.pop("modo")                  # sem o DDL 013 o lote sai igual, só sem o rótulo
+            cab = self._inserir(TAB, linha)[0]
         if not itens:
             return cab
         try:

@@ -518,6 +518,11 @@ Separar            = max(Alvo − estoque da loja, 0), rateado pelo saldo do CD
   só para o que a gaveta não cobriu. `gavetas` AUSENTE = sem teto (Mossoró até a fase 2);
   `0` = só a arara. `logistica.mapa_de_gavetas` recebe a fila INTEIRA (filtro não muda
   gaveta); o editor é validado por `config_edicao.aplicar_edicao_mapa`.
+- **Dois objetivos, um motor** (`processar_logistica(encher=, cobertura_dias=)`, escolha no topo da Logística):
+  *Repor por cobertura* e *Encher gavetas*. Encher parte do alvo da cobertura e o sobe até lotar a vaga
+  (`reposicao.alvos_para_encher`), só com o que sobra no CD depois da cobertura de TODAS as lojas, até o menor entre
+  a venda da alta e a do horizonte; tamanho sem CD cede o lugar. Não crie um segundo cálculo de demanda. Os dias
+  valem só para o lote; o rótulo vai em `transferencia.modo` (DDL 013, informativo).
 - **Rateio "quem zera primeiro"** (`ratear_cd`): só quando o CD não cobre as lojas; peça a
   peça pela menor cobertura em dias. Invariante com teste: **Σ Separar ≤ saldo do CD** (o
   motor antigo prometia o mesmo estoque às duas lojas).
@@ -535,7 +540,7 @@ Separar            = max(Alvo − estoque da loja, 0), rateado pelo saldo do CD
   `docs/requisitos/posicao-estoque-on-order.md`.
 - **Tela × papel**: a tela decide (KPIs + uma fila por vez em `segmented_control`); o papel
   separa (`etl/relatorio_separacao.py` → HTML A4 por loja, Colégio → Modelo, tamanhos lado a
-  lado: quantidade em destaque | `est:` do CD; pouco saldo = borda grossa, sem cor (impressão
+  lado: quantidade em destaque | `est:` do CD | espaço em branco p/ anotar o separado; pouco saldo = borda grossa, sem cor (impressão
   P&B); colunas de largura fixa; os atados ficam só na tela). Imprimir = `st.iframe` de 1 px com o documento que chama `window.print()`; segue a
   loja e os filtros da tela. O cache da página leva o DIA na chave (o alvo depende do calendário).
 - **Parâmetros legados**: `vm.*` e `logistica.vm_padrao` não têm leitor. `vm` segue em

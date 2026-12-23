@@ -345,6 +345,32 @@ def aplicar_teto_espaco(ideais: dict, exposicao_minima: int, pecas_cobertas: int
     return {sku: base[sku] + extra[sku] + min(folga, max(fundo[sku] - extra[sku], 0)) for sku in ideais}
 
 
+def alvos_para_encher(skus: dict, espaco: int) -> dict:
+    """
+    Sobe o alvo dos tamanhos de UM modelo até lotar `espaco` (arara + vaga da gaveta).
+
+    `skus` = {sku: {"tera", "alvo", "extra", "venda"}}: o que a loja terá só com a
+    cobertura (o que o CD não tem não guarda lugar), alvo da cobertura (o piso,
+    nunca desce), peças que o CD pode mandar ALÉM da necessidade de todas as
+    lojas, e o que a loja vende (teto contra encalhe).
+    A peça vai, uma a uma, ao tamanho com menos estoque para o que vende; quem
+    acabou no CD ou bateu no teto cede o lugar aos outros tamanhos.
+    """
+    nivel = {s: max(int(math.floor(d["tera"])), 0) for s, d in skus.items()}
+    subiu = dict.fromkeys(skus, 0)
+    livre = int(espaco) - sum(nivel.values())
+    while livre > 0:
+        podem = [s for s, d in skus.items()
+                 if subiu[s] < d["extra"] and nivel[s] < math.ceil(d["venda"] - 1e-9)]
+        if not podem:
+            break
+        s = min(podem, key=lambda x: (nivel[x] / skus[x]["venda"], str(x)))
+        nivel[s] += 1
+        subiu[s] += 1
+        livre -= 1
+    return {s: max(nivel[s], int(d["alvo"])) if subiu[s] else int(d["alvo"]) for s, d in skus.items()}
+
+
 # =====================================================================
 # Rateio do CD e excesso
 # =====================================================================

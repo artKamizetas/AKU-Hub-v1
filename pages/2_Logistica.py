@@ -36,15 +36,16 @@ if not dados["validacao"]["ok"]:
     st.stop()
 
 
-@st.cache_data(show_spinner=False, max_entries=2)
-def _processar(_dados, _config, _movimentos, fp_config, dia, v_dados, fp_movimentos):
+@st.cache_data(show_spinner=False, max_entries=6)
+def _processar(_dados, _config, _movimentos, fp_config, dia, v_dados, fp_movimentos, encher, dias):
     # `fp_config` e `dia` SEM underscore de propósito: são o que ENTRA na cache
     # key (os `_` ficam fora). O config faz o resultado não ficar preso ao que
     # valia antes de um "Salvar"; o dia, porque o alvo olha o calendário para
     # frente — a fila de ontem não serve hoje; `v_dados`, porque o estoque
     # relido no meio do dia tem de chegar à fila (sem ela, só no dia seguinte).
     # `fp_movimentos`: gerar ou cancelar transferência muda o que está reservado.
-    return logistica.processar_logistica(_dados, _config, data_hoje=dia, movimentos=_movimentos)
+    return logistica.processar_logistica(_dados, _config, data_hoje=dia, movimentos=_movimentos,
+                                         encher=encher, cobertura_dias=dias)
 
 
 def _ler_movimentos() -> tuple:
@@ -67,15 +68,39 @@ except Exception as e:
                f"que já está sendo separado. ({e})", icon=":material/warning:")
 
 hoje = pd.Timestamp.now().normalize()
-# Sem spinner: leva ~0,5 s e o flash gera mais ruído do que confiança.
-df = _processar(dados, config, movimentos, fingerprint_config(config),
-                hoje.strftime("%Y-%m-%d"), versao_dados(dados), _fp(movimentos))
-
 params = reposicao.parametros(config)
 nomes_lojas = [l["nome"] for l in config["depositos"]["lojas"]]
 fase = reposicao.fase_atual(config, hoje)
 
 st.title(":material/local_shipping: Logística — Reposição de Loja")
+
+# =================================================================
+# OBJETIVO DO LOTE — muda a conta inteira, por isso vem antes de tudo
+# =================================================================
+COBRIR, ENCHER = "Repor por cobertura", "Encher gavetas"
+dias_config = int(params["cobertura_dias_alta" if fase == reposicao.FASE_ALTA else "cobertura_dias_baixa"])
+com_gavetas = [n for n in nomes_lojas if reposicao.gavetas_da_loja(params, n) is not None]
+with st.container(horizontal=True, vertical_alignment="bottom"):
+    objetivo = st.segmented_control(
+        "Objetivo do lote", [COBRIR, ENCHER], default=COBRIR, key="log_objetivo",
+        disabled=not com_gavetas) or COBRIR
+    dias = int(st.number_input(
+        "Dias de cobertura", min_value=1, max_value=60, value=dias_config, step=1, width=160, key="log_dias",
+        help=f"Vale só para este lote. O padrão da fase é {dias_config} e fica em Configurações → "
+             "Reposição de Loja. O prazo de entrega da loja é somado a ele."))
+encher = objetivo == ENCHER
+params["cobertura_dias_alta"] = params["cobertura_dias_baixa"] = dias
+modo_lote = (f"Encher gavetas + cobertura de {dias} dias" if encher else f"Cobertura de {dias} dias")
+if encher:
+    st.caption(
+        f"Lota a gaveta de cada modelo de **{', '.join(com_gavetas)}** com o que o CD tem, sem passar do que a loja "
+        "vende em uma alta e sem tirar o que as outras lojas precisam. O que não tem gaveta segue pela cobertura.")
+else:
+    st.caption("Manda o que a loja vende nesses dias, mais uma segurança. Não procura lotar as gavetas.")
+
+# Sem spinner: leva ~0,5 s e o flash gera mais ruído do que confiança.
+df = _processar(dados, config, movimentos, fingerprint_config(config),
+                hoje.strftime("%Y-%m-%d"), versao_dados(dados), _fp(movimentos), encher, dias)
 st.caption(
     f"**{'Alta temporada' if fase == reposicao.FASE_ALTA else 'Baixa temporada'}** · "
     + " · ".join(
@@ -188,7 +213,9 @@ def _gerar_transferencias(fila: pd.DataFrame, recolher: bool = False) -> None:
             if itens:
                 criadas.append(repo.criar(
                     *trecho, itens, identidade_atual()[1],
-                    regras_transf.RECOLHIMENTO if recolher else regras_transf.REPOSICAO))
+                    regras_transf.RECOLHIMENTO if recolher else regras_transf.REPOSICAO,
+                    modo="" if recolher else (
+                        modo_lote if loja_cfg["nome"] in com_gavetas else f"Cobertura de {dias} dias")))
     except Exception as e:
         st.error(f"Falha ao gerar a transferência: {e}. Confira em Transferências se alguma loja "
                  "já foi criada.", icon=":material/error:")
@@ -446,6 +473,7 @@ with st.expander("Memória de cálculo — como o alvo foi formado", icon=":mate
         "**Demanda da janela** = venda da última alta × crescimento × participação da loja, "
         "nos dias da janela a partir de hoje. **Segurança** = Fator de Serviço × "
         "√(demanda × PA). **Alvo** = o ideal que coube na arara e na vaga de gaveta do modelo."
+        + (" Em **Encher gavetas**, o alvo ainda sobe até lotar a vaga, com o que sobra no CD." if encher else "")
     )
     memoria = df_f[df_f["EmSortimento"]].copy()
     memoria["Participacao"] = memoria["Participacao"] * 100

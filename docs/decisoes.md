@@ -9,6 +9,13 @@ Records). Adicione no topo as mais recentes.
 
 ---
 
+## 2026-12 · Reposição com dois objetivos: cobrir dias ou encher gavetas
+O 1º lote de Natal não encheu as gavetas: a meta era 4 dias de venda e a gaveta só entrava como limite.
+**Decisão (Diogo):** escolher o objetivo por lote. É um motor só com duas metas, para os números não divergirem.
+Aumentar a cobertura não bastava: a 15 dias 18 de 54 gavetas passavam de 80%; enchendo, 25, com o CD como limite.
+Encher nunca tira a cobertura de outra loja nem passa do que a loja vende na alta. Espaço de SKU com saldo
+negativo fica guardado.
+
 ## 2026-12 · Daily: venda na loja errada, meta de hoje e situação por loja
 **O caso:** na tarde de 14/12/2026, 23 pedidos (R$ 9.103) de seis vendedoras de Natal
 saíram no Bling como Mossoró. Mossoró aparecia com Diamante batido e Natal ficava sem a
