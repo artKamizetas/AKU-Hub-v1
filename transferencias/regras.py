@@ -68,7 +68,7 @@ def descrever_calculo(dias: int, entrega: int = 0, encher: bool = False) -> str:
 
 
 def descrever_recolhimento(horizonte: int) -> str:
-    return f"Sobra acima de {int(horizonte)} dias de venda"
+    return f"Sobra acima de uma alta inteira e de {int(horizonte)} dias de venda"
 
 
 def calculo(transferencia: dict) -> str:

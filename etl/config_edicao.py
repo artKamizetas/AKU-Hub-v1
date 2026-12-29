@@ -143,7 +143,8 @@ def _inteiro_ou_none(valor, minimo: int = 0):
 def aplicar_edicao_lojas(linhas: list) -> dict:
     """
     Tabela "Lojas" → `reposicao.lojas` = {loja: {prazo_entrega_dias, gavetas,
-    capacidade_pecas, capacidade_tenis, envio_alta, envio_baixa, lote_minimo}}.
+    capacidade_pecas, capacidade_tenis, envio_alta, envio_baixa, lote_minimo,
+    fechar_atado}}. `fechar_atado` só é gravado quando DESLIGADO (o padrão é fechar).
 
     `gavetas` VAZIO não é zero: a chave fica de fora e a loja segue SEM teto de
     espaço (zero gavetas é uma decisão — a loja só tem a arara). O mesmo vale
@@ -173,6 +174,8 @@ def aplicar_edicao_lojas(linhas: list) -> dict:
         minimo = _inteiro_ou_none(linha.get("lote_minimo"))
         if minimo:
             entrada["lote_minimo"] = minimo
+        if linha.get("fechar_atado") in (False, 0):
+            entrada["fechar_atado"] = False
         novo[loja] = entrada
     return novo
 
@@ -256,3 +259,13 @@ def aplicar_edicao_sortimento(linhas: list, lojas: list) -> dict:
             if linha.get(loja) is True:
                 novo[loja].append(colegio)
     return {loja: sorted(set(colegios)) for loja, colegios in novo.items()}
+
+
+def aplicar_edicao_mandar_tudo(linhas: list, lojas: list) -> dict:
+    """
+    Colunas `tudo_<loja>` da matriz de sortimento → `reposicao.mandar_tudo` = {loja: [colégios]}.
+    Só vale para colégio que a loja atende; marcar sem atender é ignorado.
+    """
+    novo = {str(l): sorted({str(x["colegio"]).strip() for x in linhas
+                            if x.get(l) is True and x.get(f"tudo_{l}") is True}) for l in lojas}
+    return {l: cs for l, cs in novo.items() if cs}

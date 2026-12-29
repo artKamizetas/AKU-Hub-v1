@@ -123,7 +123,9 @@ st.caption(
     f"**{'Alta temporada' if fase == reposicao.FASE_ALTA else 'Baixa temporada'}** · " + " · ".join(
         f"{n}: " + (f"próximo envio **{_dia(_envios[n][0])}**, depois {_dia(_envios[n][1])}" if _envios[n]
                     else "sem dias de envio cadastrados")
-        for n in (nomes_lojas if loja == TODAS else [loja])))
+        for n in (nomes_lojas if loja == TODAS else [loja]))
+    + "".join(f" · tudo do CD para {n}: {', '.join(sorted(params['mandar_tudo'][n]))}"
+              for n in (nomes_lojas if loja == TODAS else [loja]) if params["mandar_tudo"].get(n)))
 
 if len(df) == 0:
     st.info(

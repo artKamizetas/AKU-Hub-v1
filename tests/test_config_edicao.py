@@ -259,3 +259,11 @@ def test_voltar_para_ativo_remove_a_marca_e_preserva_o_resto():
 def test_linha_sem_situacao_nao_mexe_na_marca():
     novo, _ = ce.aplicar_edicao_colegios({"LMN": {"encerrando": True}}, [linha("LMN")])
     assert novo == {"LMN": {"encerrando": True}}
+
+
+def test_fechar_atado_so_grava_desligado_e_mandar_tudo_exige_atender():
+    lojas = ce.aplicar_edicao_lojas([{"loja": "A", "fechar_atado": True}, {"loja": "B", "fechar_atado": False}, {"loja": "C"}])
+    assert "fechar_atado" not in lojas["A"] and lojas["B"]["fechar_atado"] is False and "fechar_atado" not in lojas["C"]
+    assert ce.aplicar_edicao_mandar_tudo([
+        {"colegio": "DRM", "A": False, "tudo_A": True, "B": True, "tudo_B": True},
+        {"colegio": "SES", "A": True, "tudo_A": False, "B": True, "tudo_B": None}], ["A", "B"]) == {"B": ["DRM"]}

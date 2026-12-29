@@ -936,14 +936,27 @@ def _bloco_alvo_da_loja(config, params):
             horizonte = c2.number_input(
                 "Horizonte do excesso (dias)",
                 value=int(params["recolher_horizonte_dias"]), min_value=1,
-                help="Só é excesso (sugestão de recolher) o que a loja não vende neste "
-                     "prazo. Curto demais, manda recolher antes do pico o que o pico vende.",
+                help="Só é sobra o que passa da venda deste prazo e também de uma alta inteira "
+                     "(com folga).",
             )
             dias_analise = c3.number_input(
                 "Janela do giro (dias)",
                 value=int((config.get("logistica") or {}).get("dias_analise_giro", 30)), min_value=1,
                 help="Dias de venda recentes usados para medir o giro mostrado na Logística. "
                      "É só indicador: não entra na conta do alvo.",
+            )
+            c1, c2, _, _ = st.columns(4)
+            reserva_tam = c1.number_input(
+                "Reserva no recolhimento (peças)",
+                value=int(params["reserva_tamanho"]), min_value=0,
+                help="O recolhimento sempre deixa na loja pelo menos isto de cada tamanho, mesmo sem "
+                     "venda. Não vale para colégio que a loja não atende.",
+            )
+            altas_sobra = c2.number_input(
+                "Altas consideradas na sobra",
+                value=int(params["altas_na_sobra"]), min_value=1, max_value=4,
+                help="A loja guarda a venda da melhor destas últimas altas. Mais de uma protege o "
+                     "tamanho que faltou num ano.",
             )
         salvar = st.form_submit_button("Salvar alvo da loja", icon=":material/save:", type="primary")
 
@@ -956,6 +969,8 @@ def _bloco_alvo_da_loja(config, params):
         rep["nivel_servico_default"] = int(nivel_servico)
         rep["recolher_horizonte_dias"] = int(horizonte)
         rep["pecas_por_atado"] = int(pecas_atado)
+        rep["reserva_tamanho"] = int(reserva_tam)
+        rep["altas_na_sobra"] = int(altas_sobra)
         rep["aplicar_crescimento"] = bool(params["aplicar_crescimento"])
         config.setdefault("logistica", {})["dias_analise_giro"] = int(dias_analise)
         _fechar_reposicao(config, "Alvo da loja salvo. A Logística recalcula na próxima abertura.")
@@ -973,6 +988,7 @@ def _bloco_espaco_da_loja(config, params, dados):
             "gavetas": (params["lojas"].get(nome) or {}).get("gavetas"),
             "capacidade_pecas": (params["lojas"].get(nome) or {}).get("capacidade_pecas"),
             "capacidade_tenis": (params["lojas"].get(nome) or {}).get("capacidade_tenis"),
+            "fechar_atado": (params["lojas"].get(nome) or {}).get("fechar_atado") is not False,
         }
         for nome in nomes_lojas
     ])
@@ -1022,6 +1038,10 @@ def _bloco_espaco_da_loja(config, params, dados):
                                  "loja sem gavetas."),
                         "capacidade_tenis": st.column_config.NumberColumn(
                             "Tênis", width="small", min_value=1, step=1, help="Pares de tênis que cabem na loja."),
+                        "fechar_atado": st.column_config.CheckboxColumn(
+                            "Fecha atado", width="small",
+                            help="O lote pode passar um pouco do limite de fardas para não abrir atado. Desmarcado, "
+                                 "sai a quantidade exata que cabe. Só vale para loja com limite de fardas."),
                     },
                     disabled=["loja"],
                     **padrao_tabela(EDITOR, len(df_lojas)),
@@ -1124,7 +1144,8 @@ def _bloco_sortimento(config, params, dados):
         st.markdown("**Colégios que cada loja atende**")
         st.caption(
             "A loja só recebe alvo para os colégios marcados; o estoque que ela tiver de "
-            "um colégio desmarcado aparece na Logística como excesso a recolher."
+            "um colégio desmarcado aparece na Logística como excesso a recolher. **Tudo do CD** é para o colégio que "
+            "praticamente só vende naquela loja."
         )
         sem_cadastro = [n for n in nomes_lojas if origem[n] == motor_reposicao.ORIGEM_VENDAS]
         if sem_cadastro:
@@ -1143,6 +1164,7 @@ def _bloco_sortimento(config, params, dados):
             {
                 "colegio": c,
                 **{n: c in base[n] for n in nomes_lojas},
+                **{f"tudo_{n}": c in params["mandar_tudo"].get(n, ()) for n in nomes_lojas},
                 **{f"vendas_{n}": vendas.get(n, {}).get(c, 0.0) for n in nomes_lojas},
             }
             for c in colegios
@@ -1150,6 +1172,10 @@ def _bloco_sortimento(config, params, dados):
         colunas = {"colegio": col_colegio()}
         for n in nomes_lojas:
             colunas[n] = st.column_config.CheckboxColumn(n, help=f"{n} atende este colégio.")
+        for n in nomes_lojas:
+            colunas[f"tudo_{n}"] = st.column_config.CheckboxColumn(
+                f"Tudo do CD — {n}", help=f"O lote leva para {n} tudo o que o CD tiver, passando do limite se preciso. "
+                "Para na venda de uma alta inteira: mais que isso voltaria no recolhimento.")
         for n in nomes_lojas:
             colunas[f"vendas_{n}"] = col_pecas(
                 f"Vendas 12 m — {n}", largura=None,
@@ -1174,6 +1200,8 @@ def _bloco_sortimento(config, params, dados):
 
     if salvar:
         config.setdefault("reposicao", {})["sortimento"] = config_edicao.aplicar_edicao_sortimento(
+            _registros(editado), nomes_lojas)
+        config["reposicao"]["mandar_tudo"] = config_edicao.aplicar_edicao_mandar_tudo(
             _registros(editado), nomes_lojas)
         st.session_state.pop("rep_sortimento_sugerir", None)
         _fechar_reposicao(config, "Sortimento salvo. A Logística recalcula na próxima abertura.")

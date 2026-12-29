@@ -60,7 +60,7 @@ def _motivo_excesso(excesso, em_sortimento: bool, alvo_ideal: int, horizonte: in
         return "Colégio fora do sortimento da loja" if colegio else "Sem colégio e sem venda na loja"
     if alvo_ideal == 0:
         return "Sem venda na rede (produto novo ou parado)"
-    return f"Acima do que a loja vende em {horizonte} dias"
+    return f"Acima do que a loja vende numa alta inteira e em {horizonte} dias"
 
 
 def _resumo_em_transito(em_transito) -> tuple:
@@ -88,11 +88,14 @@ def _necessidade(linha: dict) -> int:
     return max(linha["Alvo"] - int(math.floor(linha["_est"])), 0)
 
 
-def _excesso(linha: dict) -> int:
+def _excesso(linha: dict, reserva_tamanho: int) -> int:
     """Peças a recolher. Só fardamento: tênis e miudeza ficam na loja até vender."""
     if linha["Tipo"] != reposicao.FARDAMENTO:
         return 0
-    return reposicao.excesso_loja(linha["_est"], linha["Alvo"], linha["_dem_horizonte"], linha["EmSortimento"])
+    # O que ainda está a caminho não se recolhe: acabou de ser mandado de propósito
+    na_loja = linha["_est"] - linha["EmTransferencia"]
+    return reposicao.excesso_loja(na_loja, linha["Alvo"], linha["_dem_horizonte"], linha["EmSortimento"],
+                                  linha["_reserva_alta"], reserva_tamanho)
 
 
 def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = None,
@@ -191,6 +194,8 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
     transito_qtd, transito_chegada = _resumo_em_transito(em_transito)
     fracoes_horizonte = demanda.fracionar_janela_por_mes(data_hoje, data_hoje + timedelta(days=horizonte))
 
+    altas = reposicao.venda_das_altas(dados, config, max(int(params["altas_na_sobra"]), 1))
+
     atado = int(params["pecas_por_atado"] or 0)
     # (loja, modelo) → limite por tamanho na arara · peças que a vaga guarda · peças livres nela
     arara_de, capacidade_de, folga_gaveta = {}, {}, {}
@@ -228,6 +233,9 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
             if ideal > 0:
                 por_modelo.setdefault(c["modelo"], {})[idp] = ideal
 
+            # Uma alta inteira com folga: a projetada ou a melhor das duas últimas, a maior
+            venda_alta = max(sum(q for m, q in meses_loja.items() if m in meses_alta),
+                             altas.get((idp, id_loja), 0.0))
             linhas[(nome, idp)] = {
                 "Loja": nome, "ID_produto": idp, "SKU": c["sku"], "Produto": c["produto"], "Modelo": c["modelo"],
                 "Tamanho": c["tamanho"], "Colegio": c["colegio"], "Categoria": c["categoria"],
@@ -250,6 +258,7 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
                 "GiroLoja": round(giro_loja.get((idp, id_loja), 0) / dias_giro, 2) if dias_giro > 0 else 0,
                 "_venda_diaria": dem_janela / janela,
                 "_dem_horizonte": reposicao.demanda_da_janela(meses_loja, fracoes_horizonte),
+                "_reserva_alta": venda_alta + reposicao.seguranca_loja(venda_alta, pa, nivel),
             }
 
         # Espaço: quem tem gaveta é o mapa da loja (confirmado, ou o sugerido pelo
@@ -285,6 +294,17 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
                 arara_de[onde_cabe] = reposicao.arara_maxima(params, sc)
                 capacidade_de[onde_cabe] = reposicao.capacidade_da_vaga(params, sc) if tem else 0
 
+    # Colégio marcado "tudo do CD": o alvo sobe até onde a loja não devolveria
+    for (nome, _), linha in linhas.items():
+        linha["_tudo"] = False
+        if (linha["Colegio"] in params["mandar_tudo"].get(nome, ()) and linha["EmSortimento"]
+                and linha["Tipo"] == reposicao.FARDAMENTO and linha["EstoqueLoja"] >= 0):
+            piso = reposicao.piso_da_loja(linha["Alvo"], linha["_dem_horizonte"], linha["_reserva_alta"],
+                                          params["reserva_tamanho"])
+            vai = reposicao.tudo_do_cd(linha["_est"], linha["EstoqueCentral"], piso, atado)
+            if vai > _necessidade(linha):
+                linha["Alvo"], linha["_tudo"] = int(math.floor(linha["_est"])) + vai, True
+
     do_modelo = {}                       # (loja, modelo) → linhas
     for (nome, _), linha in linhas.items():
         do_modelo.setdefault((nome, linha["Modelo"]), []).append(linha)
@@ -306,15 +326,17 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
         livre = max(teto - ocupado, 0)
         # O que o CD não tem não ocupa lugar (e segue aparecendo como Falta no CD)
         envio = {i: min(_necessidade(l), max(int(l["EstoqueCentral"]), 0)) for i, l in da_loja.items()}
-        cabe = reposicao.ratear_cd(envio, {i: l["_est"] for i, l in da_loja.items()},
-                                   {i: l["_venda_diaria"] for i, l in da_loja.items()}, livre)
+        cabe = {i: envio[i] for i, l in da_loja.items() if l["_tudo"]}          # vai inteiro; o resto divide a sobra
+        cabe.update(reposicao.ratear_cd(
+            {i: q for i, q in envio.items() if i not in cabe}, {i: l["_est"] for i, l in da_loja.items()},
+            {i: l["_venda_diaria"] for i, l in da_loja.items()}, max(livre - sum(cabe.values()), 0)))
         for i, linha in da_loja.items():
             linha["_max_envio"] = cabe[i]
             linha["NaoCoube"] = envio[i] - cabe[i]
             if linha["NaoCoube"]:
                 linha["Alvo"] -= linha["NaoCoube"]
                 linha["LimitadoPorEspaco"] = True
-        livre_loja[espaco] = livre - sum(cabe.values())
+        livre_loja[espaco] = max(livre - sum(cabe.values()), 0)
 
     if enche:
         # O que sobra no CD depois da cobertura de TODAS as lojas: encher uma não esvazia a outra
@@ -392,10 +414,13 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
             # Nem além do espaço, nem além do que a loja vende: senão o próprio
             # arredondamento viraria "Recolher" amanhã.
             limite = min(reservado[nome] + folga_gaveta.get(onde_cabe, 0),
-                         max(linha["Alvo"], math.ceil(linha["_dem_horizonte"] - 1e-9)))
+                         max(linha["Alvo"], math.ceil(max(linha["_dem_horizonte"], linha["_reserva_alta"]) - 1e-9)))
             folga[nome] = max(math.floor(limite - linha["_est"] - separar[nome]), 0)
-            if (nome, linha["Tipo"]) in livre_loja:
-                folga[nome] = min(folga[nome], livre_loja[nome, linha["Tipo"]])
+            # A capacidade em peças é estimativa: por padrão não trava o arredondamento, senão o
+            # lote que enche a loja sairia inteiro em atado quebrado (T-0010, 31 de 52 SKUs).
+            espaco = (nome, linha["Tipo"])
+            if espaco in livre_loja and not reposicao.fecha_atado_acima_do_limite(params, nome):
+                folga[nome] = min(folga[nome], livre_loja[espaco])
         atado_sku = atado if linha["Tipo"] == reposicao.FARDAMENTO else 0       # só farda vem em atado
         saida = reposicao.separar_em_atados(separar, folga, saldo_cd, atado_sku)
 
@@ -409,10 +434,11 @@ def processar_logistica(dados: dict, config: dict, em_transito: pd.DataFrame = N
             if s["qtd"] > separar[nome]:
                 passou = linha["_est"] + s["qtd"] - reservado[nome]
                 folga_gaveta[nome, linha["Modelo"]] -= max(passou, 0)
+                linha["NaoCoube"] = max(linha["NaoCoube"] - (s["qtd"] - separar[nome]), 0)
                 if (nome, linha["Tipo"]) in livre_loja:
-                    livre_loja[nome, linha["Tipo"]] -= s["qtd"] - separar[nome]
+                    livre_loja[nome, linha["Tipo"]] = max(livre_loja[nome, linha["Tipo"]] - (s["qtd"] - separar[nome]), 0)
             linha["Falta"] = max(linha["Necessidade"] - s["qtd"], 0)
-            linha["Excesso"] = _excesso(linha)
+            linha["Excesso"] = _excesso(linha, params["reserva_tamanho"])
             linha["MotivoExcesso"] = _motivo_excesso(
                 linha["Excesso"], linha["EmSortimento"], linha["AlvoIdeal"], horizonte,
                 linha["Colegio"], linha["Colegio"] in params["encerrando"])

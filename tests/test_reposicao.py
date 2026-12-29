@@ -12,7 +12,7 @@ import math
 import pandas as pd
 import pytest
 
-from etl import logistica, reposicao as r
+from etl import demanda, logistica, reposicao as r
 from tests.conftest import (
     REP_CAM_P, REP_CAM_M, REP_CAL_P, REP_OUT_P, REP_NATAL, REP_MOSSORO,
     REP_DEP_NATAL, REP_DEP_MOSSORO, REP_DEP_CD,
@@ -280,6 +280,12 @@ class TestRateio:
         assert r.excesso_loja(20, 4, 30.0, True) == 0
         assert r.excesso_loja(3, 4, 0.0, True) == 0
 
+    def test_excesso_guarda_uma_alta_inteira(self):
+        assert r.excesso_loja(20, 4, 3.0, True, 12.2) == 7           # em abril o horizonte não vê a alta
+        assert r.excesso_loja(20, 4, 15.0, True, 12.2) == 5
+        assert r.excesso_loja(20, 0, 0.0, True) == 19                # sem venda: fica 1 do tamanho
+        assert r.excesso_loja(20, 4, 3.0, False, 12.2) == 20         # colégio que saiu da loja: tudo volta
+
     def test_fora_do_sortimento_tudo_e_excesso(self):
         assert r.excesso_loja(7, 0, 50.0, False) == 7
         assert r.excesso_loja(-2, 0, 0.0, False) == 0
@@ -484,8 +490,36 @@ class TestProcessarLogistica:
             (REP_OUT_P, REP_DEP_MOSSORO): 9, (REP_CAM_P, REP_DEP_NATAL): 900})
         df = logistica.processar_logistica(dados, config_reposicao, data_hoje=pico)
         assert _linha(df, "Mossoró", "OUT-P")["MotivoExcesso"] == "Colégio fora do sortimento da loja"
-        assert _linha(df, "Natal", "CAM-P")["MotivoExcesso"] == "Acima do que a loja vende em 120 dias"
+        assert _linha(df, "Natal", "CAM-P")["MotivoExcesso"] == ("Acima do que a loja vende numa alta "
+                                                               "inteira e em 120 dias")
         assert _linha(df, "Natal", "CAL-P")["MotivoExcesso"] == ""
+
+
+    def test_abril_nao_recolhe_o_que_a_proxima_alta_vende(self, dados_reposicao, config_reposicao, pico):
+        # CAM-P em Natal vende 62 × 3 = 186 numa alta; em abril, quase nada nos 120 dias seguintes
+        abril = pico.replace(month=4, day=10)
+        def excesso(qtd):
+            return _linha(logistica.processar_logistica(
+                _com_estoque(dados_reposicao, {(REP_CAM_P, REP_DEP_NATAL): qtd}), config_reposicao,
+                data_hoje=abril), "Natal", "CAM-P")["Excesso"]
+        assert excesso(186) == 0 and 0 < excesso(400) < 400 - 186
+
+    def test_nao_recolhe_o_que_esta_chegando(self, dados_reposicao, config_reposicao, pico):
+        def excesso(mov):
+            return _linha(logistica.processar_logistica(
+                _com_estoque(dados_reposicao, {(REP_CAM_P, REP_DEP_NATAL): 900}), config_reposicao,
+                data_hoje=pico, movimentos=mov), "Natal", "CAM-P")["Excesso"]
+        assert excesso(({}, {(REP_CAM_P, REP_DEP_NATAL): 50}, {})) == excesso(None) > 0
+
+    def test_alta_sem_venda_nao_apaga_a_anterior(self, dados_reposicao, config_reposicao):
+        # Última alta zerada (faltou peça): vale a de antes
+        ultima = {(ts.year, ts.month) for ts in demanda._ultima_temporada_alta(config_reposicao).values()}
+        it = dados_reposicao["itens"]
+        fora = it["Data"].map(lambda x: (x.year, x.month) in ultima) & (it["ID_produto"] == REP_CAM_P)
+        dados = {**dados_reposicao, "itens": it[~fora]}
+        k = (REP_CAM_P, REP_NATAL)
+        assert r.venda_das_altas(dados, config_reposicao, 1).get(k, 0) == 0
+        assert r.venda_das_altas(dados, config_reposicao)[k] == 186
 
 
 class TestMapaDeGavetas:
@@ -713,6 +747,52 @@ def test_cobertura_nao_passa_da_capacidade_e_avisa(dados_reposicao, config_repos
     assert m["Falta"].sum() == 0 and m["LimitadoPorEspaco"].any()      # falta de espaço não é falta no CD
     natal = [d[d["Loja"] == "Natal"].set_index("SKU")["Separar"].to_dict() for d in (livre, curto)]
     assert natal[0] == natal[1]
+
+
+def test_loja_no_limite_nao_quebra_atado(dados_reposicao, config_reposicao, hoje):
+    config_reposicao["reposicao"]["pecas_por_atado"] = 5
+    df, lot = _fila_cap(dados_reposicao, config_reposicao, hoje, 7)
+    m = df[(df["Loja"] == "Mossoró") & (df["Separar"] > 0)]
+    assert len(m) and (m["Separar"] % 5 == 0).all() and not m["DesfazAtado"].any()
+    assert lot["depois"] > 7                       # passa do limite para fechar o atado
+    cheia, _ = _fila_cap(_com_estoque(dados_reposicao, {(REP_CAL_P, REP_DEP_MOSSORO): 7}), config_reposicao, hoje, 7)
+    assert cheia.loc[cheia["Loja"] == "Mossoró", "Separar"].sum() == 0
+
+
+def test_fechar_atado_e_escolha_da_loja(dados_reposicao, config_reposicao, hoje):
+    config = _com_capacidade(config_reposicao, 7)
+    config["reposicao"]["pecas_por_atado"] = 5
+    config["reposicao"]["lojas"]["Mossoró"]["fechar_atado"] = False
+    dia = pd.Timestamp(year=hoje.year, month=1, day=5)
+    df = logistica.processar_logistica(dados_reposicao, config, data_hoje=dia)
+    assert logistica.lotacao(df, r.parametros(config), "Mossoró")["depois"] == 7
+
+
+def test_tudo_do_cd_para_no_que_voltaria():
+    assert r.tudo_do_cd(5, 20, 100, 5) == 20
+    assert r.tudo_do_cd(5, 40, 18, 5) == 10            # caberiam 13: não abre atado
+    assert r.tudo_do_cd(5, 43, 18, 5) == 13            # 2 atados + o menor, de 3
+    assert r.tudo_do_cd(30, 40, 18, 5) == 0 == r.tudo_do_cd(0, -3, 18, 5)
+
+
+def test_mandar_tudo_vai_inteiro_passa_do_limite_e_nao_volta(dados_reposicao, config_reposicao, hoje):
+    config_reposicao["reposicao"]["mandar_tudo"] = {"Mossoró": ["COL"]}
+    dados = _com_estoque(dados_reposicao, {(REP_CAL_P, REP_DEP_CD): 60})
+    df, lot = _fila_cap(dados, config_reposicao, hoje, 10)
+    m = _linha(df, "Mossoró", "CAL-P")
+    natal = _linha(df, "Natal", "CAL-P")
+    assert natal["Separar"] == natal["Necessidade"] > 0            # a outra loja não fica sem
+    assert m["Separar"] == 60 - natal["Separar"] and lot["depois"] > 10
+    chegou = _com_estoque(dados, {(REP_CAL_P, REP_DEP_MOSSORO): m["Separar"], (REP_CAL_P, REP_DEP_CD): 0})
+    assert _linha(_fila_cap(chegou, config_reposicao, hoje, 10)[0], "Mossoró", "CAL-P")["Excesso"] == 0
+    # Sem a marca, segue a cobertura
+    config_reposicao["reposicao"]["mandar_tudo"] = {}
+    assert _linha(_fila_cap(dados, config_reposicao, hoje, 500)[0], "Mossoró", "CAL-P")["Separar"] < 20
+
+
+def test_reserva_do_recolhimento_e_configuravel():
+    assert r.excesso_loja(20, 0, 0.0, True, reserva_tamanho=3) == 17
+    assert r.excesso_loja(20, 0, 0.0, True, reserva_tamanho=0) == 20
 
 
 @pytest.mark.parametrize("atado", [1, 5])
