@@ -100,7 +100,10 @@ em parte → cada tamanho recebe a sua proporção).
   vai na arara lateral; o limite 4 é provisório).
 - A arara guarda `exposicao_minima` (2) por tamanho e expande até `exposicao_maxima` (3) só para
   o que a gaveta não cobriu.
-- Loja sem `gavetas` = sem teto (Mossoró: nichos + estoque de fundo, capacidade na fase 2).
+- Loja sem `gavetas` pode ter `capacidade_pecas` (Mossoró, 1.500): a loja inteira é uma gaveta só. A cobertura
+  para no limite (quem zera primeiro leva a vaga; o corte sai em `NaoCoube`, não em Falta) e *Encher a loja*
+  iguala os dias entre todos os tamanhos (`reposicao.encher_loja`). O que está para recolher ocupa lugar até o
+  carro sair da loja, mesmo já estando numa transferência. Sem nenhum dos dois campos = sem teto.
   `gavetas: 0` = só a arara.
 - A tela mostra o que está além da arara hoje, a situação (`Aguardando CD`, `Separar hoje`…) e
   imprime o mapa para etiquetar.
@@ -114,10 +117,9 @@ Garante **Σ Separar ≤ saldo do CD**.
 O CD guarda cada SKU em atados de `pecas_por_atado` (5) e a sobra num atado menor (24 = 4 de 5 +
 1 de 4). Depois do rateio, a quantidade sobe para a próxima que não desfaz atado (múltiplo de 5,
 com ou sem o atado menor inteiro) se as três condições valerem: **cabe** (arara + folga da gaveta,
-já descontado o alvo dos outros tamanhos), **vende** (não passa do que a loja vende no horizonte
+já descontado o alvo dos outros tamanhos; em Mossoró, o que resta das 1.500 peças), **vende** (não passa do que a loja vende no horizonte
 do excesso) e **o CD tem** depois de atender as duas lojas. Senão sai a quantidade exata, em peças
-soltas. Nunca arredonda para baixo. Mossoró não tem teto de espaço cadastrado: lá valem só as
-duas últimas condições.
+soltas. Nunca arredonda para baixo.
 
 ### 2.6 Excesso (recolher)
 Só é excesso o que a loja não vende no horizonte (`recolher_horizonte_dias`, default 120) —
@@ -141,7 +143,11 @@ estoque é excesso. A tela só **indica**; nada é movimentado.
 | `pecas_por_atado` | 5 | Peças por atado no CD (1 = peça solta) |
 | `lojas[loja].prazo_entrega_dias` | Natal 1 · Mossoró 2 | Dias entre separar no CD e estar na loja |
 | `exposicao_maxima` | 3 | Até quanto a arara expande por tamanho quando a gaveta não cobriu |
-| `lojas[loja].gavetas` | Natal 46 · Mossoró sem teto | Gavetas de fundo |
+| `lojas[loja].envio_alta` / `envio_baixa` | — | Dias da semana em que sai carga. O lote cobre até o envio seguinte (feriado não conta), com piso na cobertura da fase |
+| `lojas[loja].lote_minimo` | — | Peças a partir das quais vale fechar o lote; só avisa, não bloqueia |
+| `lojas[loja].gavetas` | Natal 46 | Gavetas de fundo |
+| `lojas[loja].capacidade_pecas` | Mossoró 1.500 | Peças de fardamento que cabem na loja inteira; só vale para loja sem gavetas |
+| `lojas[loja].capacidade_tenis` | Mossoró 100 | Pares de tênis; meia, cueca e papelaria não têm limite |
 | `capacidade_gaveta` | `_padrao: 50` | Peças por gaveta INTEIRA, por super categoria |
 | `meia_gaveta` | `[]` | Super categorias cujo modelo ocupa meia gaveta |
 | `so_arara` | `{}` | `{super categoria: peças por tamanho}` que não usa gaveta |

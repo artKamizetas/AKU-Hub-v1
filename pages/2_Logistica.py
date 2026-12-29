@@ -3,7 +3,7 @@ Página: Logística — Reposição de Loja
 
 Pergunta da tela: o que o CD separa HOJE para cada loja?
 Estoque-alvo por loja × SKU (etl/reposicao.py) comparado com o estoque; daqui
-sai o relatório de separação impresso. Metodologia em
+nasce a transferência (é ela que reserva as peças e imprime a lista). Metodologia em
 docs/requisitos/reposicao-loja-v2.md.
 """
 
@@ -14,7 +14,7 @@ from auth import e_admin, exigir_login, identidade_atual
 exigir_login()
 import pandas as pd
 
-from etl import config_edicao, logistica, relatorio_separacao, reposicao
+from etl import config_edicao, logistica, metas, relatorio_separacao, reposicao
 from etl.config_store import extrair_parametros, obter_repositorio_parametros
 from etl.loader import carregar_config, fingerprint_config, versao_dados
 from pedidos.repositorio import MigracaoPendente
@@ -36,7 +36,7 @@ if not dados["validacao"]["ok"]:
     st.stop()
 
 
-@st.cache_data(show_spinner=False, max_entries=6)
+@st.cache_data(show_spinner=False, max_entries=24)
 def _processar(_dados, _config, _movimentos, fp_config, dia, v_dados, fp_movimentos, encher, dias):
     # `fp_config` e `dia` SEM underscore de propósito: são o que ENTRA na cache
     # key (os `_` ficam fora). O config faz o resultado não ficar preso ao que
@@ -57,7 +57,7 @@ def _fp(movimentos) -> str:
     return repr([sorted(m.items()) for m in movimentos])
 
 
-transf_ok, movimentos = True, ({}, {})
+transf_ok, movimentos = True, ({}, {}, {})
 try:
     movimentos = _ler_movimentos()
 except MigracaoPendente:
@@ -67,7 +67,7 @@ except Exception as e:
     st.warning("Não foi possível ler as transferências em curso: a fila abaixo **pode repetir** o "
                f"que já está sendo separado. ({e})", icon=":material/warning:")
 
-hoje = pd.Timestamp.now().normalize()
+hoje = pd.Timestamp(metas.agora_na_loja()).normalize()
 params = reposicao.parametros(config)
 nomes_lojas = [l["nome"] for l in config["depositos"]["lojas"]]
 fase = reposicao.fase_atual(config, hoje)
@@ -75,41 +75,55 @@ fase = reposicao.fase_atual(config, hoje)
 st.title(":material/local_shipping: Logística — Reposição de Loja")
 
 # =================================================================
-# OBJETIVO DO LOTE — muda a conta inteira, por isso vem antes de tudo
+# O LOTE — loja, objetivo e dias: mudam a conta inteira, por isso vêm antes de tudo
 # =================================================================
-COBRIR, ENCHER = "Repor por cobertura", "Encher gavetas"
-dias_config = int(params["cobertura_dias_alta" if fase == reposicao.FASE_ALTA else "cobertura_dias_baixa"])
-com_gavetas = [n for n in nomes_lojas if reposicao.gavetas_da_loja(params, n) is not None]
+TODAS, COBRIR, ENCHER = "Todas", "Repor por cobertura", "Encher a loja"
+com_capacidade = [n for n in nomes_lojas if reposicao.capacidade_da_loja(params, n) is not None]
+com_limite = [n for n in nomes_lojas
+              if n in com_capacidade or reposicao.gavetas_da_loja(params, n) is not None]
+# Cada loja no seu ritmo: o lote cobre até o envio seguinte chegar
+_calend = {n: metas.calendario_da_loja(config, n) for n in nomes_lojas}       # feriado não recebe carga
+_abre = {n: (lambda d, c=_calend[n]: metas.loja_aberta(d, c)) for n in nomes_lojas}
+dias_de = {n: reposicao.cobertura_do_lote(params, fase, n, hoje, _abre[n]) for n in nomes_lojas}
+SEMANA = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
+
+
+def _dia(data) -> str:
+    n = (data - hoje).days
+    return "hoje" if n == 0 else "amanhã" if n == 1 else f"{SEMANA[data.dayofweek]}, {data:%d/%m}"
+
+
 with st.container(horizontal=True, vertical_alignment="bottom"):
-    objetivo = st.segmented_control(
-        "Objetivo do lote", [COBRIR, ENCHER], default=COBRIR, key="log_objetivo",
-        disabled=not com_gavetas) or COBRIR
-    dias = int(st.number_input(
-        "Dias de cobertura", min_value=1, max_value=60, value=dias_config, step=1, width=160, key="log_dias",
-        help=f"Vale só para este lote. O padrão da fase é {dias_config} e fica em Configurações → "
-             "Reposição de Loja. O prazo de entrega da loja é somado a ele."))
-encher = objetivo == ENCHER
-params["cobertura_dias_alta"] = params["cobertura_dias_baixa"] = dias
-modo_lote = (f"Encher gavetas + cobertura de {dias} dias" if encher else f"Cobertura de {dias} dias")
-if encher:
-    st.caption(
-        f"Lota a gaveta de cada modelo de **{', '.join(com_gavetas)}** com o que o CD tem, sem passar do que a loja "
-        "vende em uma alta e sem tirar o que as outras lojas precisam. O que não tem gaveta segue pela cobertura.")
-else:
-    st.caption("Manda o que a loja vende nesses dias, mais uma segurança. Não procura lotar as gavetas.")
+    loja = st.segmented_control("Loja", nomes_lojas + [TODAS], default=nomes_lojas[0], key="log_loja") or nomes_lojas[0]
+    objetivo = COBRIR
+    if loja != TODAS:
+        if loja in com_limite:
+            objetivo = st.segmented_control(
+                "Objetivo do lote", [COBRIR, ENCHER], default=COBRIR, key="log_objetivo",
+                help="Cobertura: manda o que a loja vende até o próximo lote, mais uma segurança. Encher: além "
+                     "disso, lota a loja com o que sobra no CD depois da cobertura das outras, sem passar do que "
+                     "ela vende em uma alta.") or COBRIR
+        dias_de[loja] = int(st.number_input(
+            "Dias de cobertura", min_value=1, max_value=60, value=dias_de[loja], step=1, width=160,
+            key=f"log_dias_{loja}_{dias_de[loja]}",
+            help="Vale só para este lote. O sugerido vai até o envio seguinte do calendário da loja, sem ficar "
+                 "abaixo da cobertura da fase (Configurações → Reposição de Loja). O prazo de entrega é somado."))
+encher = (loja,) if objetivo == ENCHER else ()
+
+
+def _calcular(dias: dict, encher_: tuple = ()) -> pd.DataFrame:
+    return _processar(dados, config, movimentos, fingerprint_config(config), hoje.strftime("%Y-%m-%d"),
+                      versao_dados(dados), _fp(movimentos), encher_, dias)
+
 
 # Sem spinner: leva ~0,5 s e o flash gera mais ruído do que confiança.
-df = _processar(dados, config, movimentos, fingerprint_config(config),
-                hoje.strftime("%Y-%m-%d"), versao_dados(dados), _fp(movimentos), encher, dias)
+df = _calcular(dias_de, encher)
+_envios = {n: reposicao.proximos_envios(reposicao.dias_de_envio(params, fase, n), hoje, _abre[n]) for n in nomes_lojas}
 st.caption(
-    f"**{'Alta temporada' if fase == reposicao.FASE_ALTA else 'Baixa temporada'}** · "
-    + " · ".join(
-        f"{n}: guarda {reposicao.janela_protecao_dias(params, fase, n)} dias de venda"
-        for n in nomes_lojas)
-    + f" · arara com {int(params['exposicao_minima'])} a {int(params['exposicao_maxima'])} "
-    "peças por tamanho · "
-    f"{hoje.strftime('%d/%m/%Y')}"
-)
+    f"**{'Alta temporada' if fase == reposicao.FASE_ALTA else 'Baixa temporada'}** · " + " · ".join(
+        f"{n}: " + (f"próximo envio **{_dia(_envios[n][0])}**, depois {_dia(_envios[n][1])}" if _envios[n]
+                    else "sem dias de envio cadastrados")
+        for n in (nomes_lojas if loja == TODAS else [loja])))
 
 if len(df) == 0:
     st.info(
@@ -128,11 +142,8 @@ if sem_cadastro:
     )
 
 # =================================================================
-# RECORTE: loja + filtros
+# RECORTE: o que mostrar (e levar) do lote
 # =================================================================
-loja = st.segmented_control(
-    "Loja", ["Todas"] + nomes_lojas, default="Todas", key="log_loja") or "Todas"
-
 col_f1, col_f2, col_f3 = st.columns([1, 1, 2])
 with col_f1:
     colegios = sorted(c for c in df["Colegio"].dropna().astype(str).unique() if c and c != "nan")
@@ -144,9 +155,8 @@ with col_f3:
     filtro_texto = st.text_input(
         ":material/search: Buscar SKU ou produto", placeholder="Digite para filtrar...")
 
-df_f = df
-if loja != "Todas":
-    df_f = df_f[df_f["Loja"] == loja]
+df_loja = df if loja == TODAS else df[df["Loja"] == loja]
+df_f = df_loja
 if filtro_colegio != "Todos":
     df_f = df_f[df_f["Colegio"] == filtro_colegio]
 if filtro_cat != "Todas":
@@ -167,6 +177,24 @@ recolher = df_f[df_f["Acao"] == logistica.ACAO_RECOLHER]
 corrigir = df_f[df_f["Acao"] == logistica.ACAO_CORRIGIR]
 limitados = df_f[df_f["LimitadoPorEspaco"]]
 
+for nome_cap in [n for n in com_capacidade if loja in (TODAS, n)]:
+    lot = logistica.lotacao(df, params, nome_cap)      # a loja inteira: filtro não muda o espaço
+    tenis = logistica.lotacao(df, params, nome_cap, reposicao.TENIS)
+    acima = lot["hoje"] > lot["capacidade"]
+    st.markdown(
+        f":material/inventory_2: **{nome_cap}:** "
+        + (f":orange[**{num(lot['hoje'])} de {num(lot['capacidade'])}** peças de fardamento, acima do limite]" if acima
+           else f"**{num(lot['hoje'])} de {num(lot['capacidade'])}** peças de fardamento")
+        + f" · com este lote, **{num(lot['depois'])}**"
+        + (f" · tênis {num(tenis['hoje'])} de {num(tenis['capacidade'])}" if tenis else "")
+        + (f" · :orange[{num(lot['nao_coube'])} peças da cobertura não couberam]" if lot["nao_coube"] else ""),
+        help="Já conta o que está a caminho. Meia, cueca e papelaria não contam.")
+    if lot["a_sair"]:
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.markdown(f":orange[:material/hourglass_top:] **{num(lot['a_sair'])} dessas peças** estão num "
+                        f"recolhimento que ainda não saiu de {nome_cap}. O espaço só é liberado quando o carro sair.")
+            st.page_link("pages/6_Transferencias.py", label="Abrir Transferências", icon=":material/swap_horiz:")
+
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Separar agora", f"{num(separar['Separar'].sum())} pçs", f"{num(len(separar))} SKUs",
           delta_color="off", delta_arrow="off", border=True)
@@ -177,10 +205,10 @@ c3.metric("Recolher da loja", f"{num(recolher['Excesso'].sum())} pçs", f"{num(l
           delta_color="off", delta_arrow="off", border=True,
           help="Estoque que a loja não vende no horizonte configurado, ou de colégio "
                "que ela não atende.")
-c4.metric("Limitados por espaço", f"{num(len(limitados))} SKUs",
-          f"{num(len(corrigir))} com saldo negativo", delta_color="off", delta_arrow="off", border=True,
-          help="Alvo abaixo do ideal porque o modelo ficou sem vaga de gaveta (ou a vaga "
-               "encheu): dependem de reposição frequente.")
+c4.metric("Saldo negativo", f"{num(len(corrigir))} SKUs",
+          f"{num(len(limitados))} limitados por espaço", delta_color="off", delta_arrow="off", border=True,
+          help="Negativo na loja ou no CD: sem sugestão até corrigir no Bling. Limitados por espaço: receberam "
+               "menos que o ideal porque não cabe, e dependem de reposição frequente.")
 
 # Saldo negativo esconde reposição: o SKU sai da conta até alguém corrigir.
 bloqueados = corrigir[corrigir["AlvoIdeal"] > 0]
@@ -214,8 +242,10 @@ def _gerar_transferencias(fila: pd.DataFrame, recolher: bool = False) -> None:
                 criadas.append(repo.criar(
                     *trecho, itens, identidade_atual()[1],
                     regras_transf.RECOLHIMENTO if recolher else regras_transf.REPOSICAO,
-                    modo="" if recolher else (
-                        modo_lote if loja_cfg["nome"] in com_gavetas else f"Cobertura de {dias} dias")))
+                    modo=regras_transf.descrever_recolhimento(params["recolher_horizonte_dias"]) if recolher
+                    else regras_transf.descrever_calculo(
+                        dias_de[loja_cfg["nome"]], (params["lojas"].get(loja_cfg["nome"]) or {}).get("prazo_entrega_dias") or 0,
+                        loja_cfg["nome"] in encher)))
     except Exception as e:
         st.error(f"Falha ao gerar a transferência: {e}. Confira em Transferências se alguma loja "
                  "já foi criada.", icon=":material/error:")
@@ -224,6 +254,40 @@ def _gerar_transferencias(fila: pd.DataFrame, recolher: bool = False) -> None:
     st.session_state["tr_msg"] = ("success", "Criada: " + ", ".join(
         f"{regras_transf.codigo(t['numero'])} ({t['origem']} → {t['destino']})" for t in criadas) + ".")
     st.switch_page("pages/6_Transferencias.py")
+
+
+@st.dialog("Conferir antes de gerar", width="medium", icon=":material/swap_horiz:")
+def _janela_gerar(fila: pd.DataFrame, recolher: bool = False) -> None:
+    """O que vai ser criado, por extenso: gerar já reserva as peças."""
+    campo = "Excesso" if recolher else "Separar"
+    for nome_l, g in fila[fila[campo] > 0].groupby("Loja", sort=False):
+        st.markdown(f"**{nome_l} → CD**" if recolher else f"**CD → {nome_l}**")
+        st.markdown(f"### {num(g[campo].sum())} peças · {num(len(g))} SKUs")
+        st.caption(regras_transf.descrever_recolhimento(params["recolher_horizonte_dias"]) if recolher
+                   else regras_transf.descrever_calculo(
+                       dias_de[nome_l], (params["lojas"].get(nome_l) or {}).get("prazo_entrega_dias") or 0,
+                       nome_l in encher))
+    if len(df_f) < len(df_loja):
+        st.warning("Há filtro ligado: vai só o que está na lista, não o lote inteiro.", icon=":material/filter_alt:")
+    st.caption("A loja conta e separa; o espaço só é liberado quando o carro sair." if recolher else
+               "As peças ficam reservadas. O supervisor aprova em Transferências e a lista é impressa lá.")
+    if st.button("Gerar recolhimento" if recolher else "Gerar transferência", type="primary",
+                 icon=":material/check_circle:"):
+        _gerar_transferencias(fila, recolher)
+
+
+def _dias_para(minimo: int):
+    """Menor cobertura (dias) com que o lote da loja chega ao mínimo; None = nem com 30."""
+    def _pecas(n: int) -> int:
+        x = _calcular({**dias_de, loja: n})
+        return int(x.loc[x["Loja"] == loja, "Separar"].sum())
+    baixo, alto = dias_de[loja], 30
+    if baixo >= alto or _pecas(alto) < minimo:
+        return None
+    while alto - baixo > 1:
+        meio = (baixo + alto) // 2
+        baixo, alto = (baixo, meio) if _pecas(meio) >= minimo else (meio, alto)
+    return alto
 
 
 if "log_transf_msg" in st.session_state:
@@ -259,44 +323,43 @@ with st.container(border=True):
     fila = VISOES[visao]
     tem_transito = bool(df_f["EmTransito"].notna().any())
 
-    if visao == "Separar":
-        with st.container(horizontal=True, vertical_alignment="center"):
-            pouco = max(int(params["pecas_por_atado"] or 0), 5)       # até um atado = "tem pouco"
-            documento = relatorio_separacao.montar_html(separar, data=pd.Timestamp.now(), pouco=pouco)
-            if transf_ok and st.button(
-                    "Gerar transferência", icon=":material/swap_horiz:", type="primary",
-                    disabled=len(separar) == 0,
-                    help="Cria um rascunho por loja com o que está nesta fila. As peças ficam "
-                         "reservadas e saem da próxima sugestão."):
-                _gerar_transferencias(separar)
-            if st.button("Imprimir relatório de separação", icon=":material/print:",
-                         disabled=len(separar) == 0):
-                st.session_state["log_imprimir"] = True
-            st.download_button(
-                "Baixar", data=documento, icon=":material/download:",
-                file_name=f"separacao_{hoje.strftime('%Y-%m-%d')}.html", mime="text/html",
-                disabled=len(separar) == 0,
-                help="O mesmo relatório em arquivo — abra no navegador e imprima.")
+    if visao == "Separar" and len(separar):
+        if loja == TODAS:
+            st.caption(":material/info: Um lote é de uma loja: escolha a loja no topo para gerar a transferência.")
+        else:
+            minimo = reposicao.lote_minimo(params, loja)
+            no_lote = int(df_loja["Separar"].sum())           # o lote inteiro: filtro não muda o mínimo
             fechadas = int((~separar["DesfazAtado"].astype(bool)).sum())
-            st.caption("O relatório segue a loja e os filtros acima, agrupado por colégio e modelo."
-                       + (f" **{num(fechadas)} de {num(len(separar))}** SKUs saem sem abrir atado fechado."
-                          if int(params["pecas_por_atado"] or 0) > 1 and len(separar) else ""))
-        if st.session_state.pop("log_imprimir", False):
-            # Iframe invisível: o documento chama a impressão do navegador ao carregar.
-            st.iframe(relatorio_separacao.montar_html(
-                separar, data=pd.Timestamp.now(), imprimir_ao_abrir=True, pouco=pouco), height=1)
+            with st.container(horizontal=True, vertical_alignment="center"):
+                if transf_ok and st.button(
+                        "Gerar transferência", icon=":material/swap_horiz:",
+                        type="secondary" if no_lote < minimo else "primary",
+                        help="Mostra o resumo antes de criar."):
+                    _janela_gerar(separar)
+                st.markdown(f"**{num(separar['Separar'].sum())} peças** · {num(len(separar))} SKUs"
+                            + (f" · :gray[{num(fechadas)} saem sem abrir atado fechado]"
+                               if int(params["pecas_por_atado"] or 0) > 1 else ""))
+            if no_lote < minimo:
+                n_dias = _dias_para(minimo) if objetivo == COBRIR else None
+                st.info(
+                    f"**{num(no_lote)} de {num(minimo)} peças:** ainda não fecha o lote mínimo de {loja}. "
+                    + (f"Com **{num(n_dias)} dias** de cobertura ele fecha. " if n_dias else
+                       "O CD não tem mais o que mandar para chegar lá. ")
+                    + "Você pode esperar o próximo envio ou gerar assim mesmo.", icon=":material/package_2:")
 
     if visao == "Recolher" and transf_ok and len(recolher):
         with st.container(horizontal=True, vertical_alignment="center"):
             if st.button("Gerar recolhimento", icon=":material/swap_horiz:", type="primary",
                          help="Cria um rascunho por loja, da loja para o CD, com o que está nesta fila."):
-                _gerar_transferencias(recolher, recolher=True)
+                _janela_gerar(recolher, recolher=True)
             st.caption(f"Leva **{num(recolher['Excesso'].sum())} peças** desta lista de volta ao CD. Use os filtros "
                        "acima para recolher por partes, um colégio de cada vez.")
 
     if len(fila) == 0:
         vazio = {
-            "Separar": "Nada a separar agora: as lojas estão no alvo ou o CD não tem saldo.",
+            "Separar": ("Nada cabe agora: a loja está no limite de peças. Recolher libera espaço."
+                        if df_loja["NaoCoube"].sum() else
+                        "Nada a separar agora: a loja está no alvo ou o CD não tem saldo."),
             "Falta no CD": "O CD cobre tudo o que as lojas precisam.",
             "Recolher": "Nenhum excesso nas lojas.",
             "Corrigir estoque": "Nenhum saldo negativo.",
@@ -305,7 +368,7 @@ with st.container(border=True):
         st.info(vazio, icon=":material/check_circle:")
     else:
         # Ordem de leitura: identidade → DECISÃO → evidência.
-        identidade = ["SKU", "Produto", "Tamanho", "Colegio", "Loja"]
+        identidade = ["SKU", "Produto", "Tamanho", "Colegio"] + (["Loja"] if loja == TODAS else [])
         decisao = {
             "Separar": ["Separar", "Atados", "Falta"],
             "Falta no CD": ["Falta", "Separar"],
@@ -325,7 +388,8 @@ with st.container(border=True):
         if visao in ordem:
             fila = fila.sort_values(ordem[visao][0], ascending=ordem[visao][1], kind="stable")
 
-        exibir(fila[identidade + decisao + evidencia], FILA, {
+        visiveis = identidade + decisao + evidencia
+        exibir(fila[visiveis], FILA, {c: v for c, v in {
             "SKU": col_sku(),
             "Produto": col_produto(largura="large"),
             "Tamanho": col_tamanho(),
@@ -349,7 +413,7 @@ with st.container(border=True):
             "ChegadaPrevista": col_data("Chegada"),
             "GiroLoja": col_numero("Giro (pçs/dia)", casas=2, largura="small",
                                    ajuda="Venda recente da loja. Só indicador: não entra no alvo."),
-        })
+        }.items() if c in visiveis})
         if visao == "Corrigir estoque":
             st.caption(
                 "Saldo negativo na loja ou no CD é erro de lançamento no Bling. Enquanto não "
@@ -461,9 +525,12 @@ with st.expander("Gavetas — mapa da loja", icon=":material/shelves:", key="log
         "Cada modelo tem uma vaga, e as vagas são de quem mais vende na alta — não dependem do CD "
         "nem do mês. A gaveta continua reservada mesmo vazia. Produto novo não tem venda na última "
         "alta: marque à mão. Os filtros de colégio e categoria não valem aqui.")
-    for n in (nomes_lojas if loja == "Todas" else [loja]):
+    for n in (nomes_lojas if loja == TODAS else [loja]):
         if reposicao.gavetas_da_loja(params, n) is None:
-            st.caption(f"**{n}**: sem gavetas cadastradas — o alvo não tem limite de espaço.")
+            cap = reposicao.capacidade_da_loja(params, n)
+            st.caption(f"**{n}**: sem gavetas — " + (
+                f"o limite é a loja inteira, {num(cap)} peças." if cap is not None
+                else "o alvo não tem limite de espaço."))
         else:
             _painel_gavetas(n)
 
@@ -473,7 +540,7 @@ with st.expander("Memória de cálculo — como o alvo foi formado", icon=":mate
         "**Demanda da janela** = venda da última alta × crescimento × participação da loja, "
         "nos dias da janela a partir de hoje. **Segurança** = Fator de Serviço × "
         "√(demanda × PA). **Alvo** = o ideal que coube na arara e na vaga de gaveta do modelo."
-        + (" Em **Encher gavetas**, o alvo ainda sobe até lotar a vaga, com o que sobra no CD." if encher else "")
+        + (" Em **Encher a loja**, o alvo ainda sobe até lotar a vaga (ou a loja), com o que sobra no CD." if encher else "")
     )
     memoria = df_f[df_f["EmSortimento"]].copy()
     memoria["Participacao"] = memoria["Participacao"] * 100

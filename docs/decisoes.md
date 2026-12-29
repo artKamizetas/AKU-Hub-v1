@@ -9,6 +9,43 @@ Records). Adicione no topo as mais recentes.
 
 ---
 
+## 2026-12 · Reposição e Transferências revistas a partir do processo
+As telas nasceram parte a parte; o Diogo pediu o processo de negócio antes de mais melhorias. **Decisões dele:**
+dias de envio e lote mínimo por loja, configuráveis (hoje: Natal de segunda a sábado, sem mínimo por ser perto;
+Mossoró terça e sexta, 100 peças); o supervisor do CD aprova, uma vez só, e o resto é autonomia do CD; a loja
+conta e despacha o recolhimento e o CD recebe; o Bling é lançado quando o **carro sai**; a loja avisa que recebeu e
+só confere se quiser.
+- **Mínimo e dias orientam, não bloqueiam.** O piso da cobertura continua sendo o da fase.
+- **O espaço só é liberado quando o recolhimento sai da loja.** Substitui a chave "Contar com o recolhimento":
+  em 29/12 a tela dizia 1.099 peças em Mossoró com 450 ainda na prateleira (eram 1.549, acima do limite).
+- **Um lote é de uma loja**, escolhida no topo; gerar mostra o resumo antes. A Logística deixou de imprimir a
+  separação: papel sem transferência não reserva nada e permitia separar a mesma peça duas vezes.
+- **`app.usuario.local`** (DDL 014) diz onde a pessoa trabalha: a loja só vê e recebe o que é dela.
+- **Próxima entrega:** aba Revisão de estoque (diferença no recebimento, peça não achada, saldo negativo →
+  contagem → correção). Uma diferença, uma correção; o Hub lança só a DIFERENÇA, nunca o balanço do Bling, que
+  apagaria uma venda feita entre a contagem e o lançamento.
+
+## 2026-12 · Mossoró: a loja inteira é uma gaveta de 1.500 peças
+Mossoró não tem gavetas, então não tinha limite: a cobertura de 15 dias levaria a loja a 1.822 peças e "encher"
+não fazia nada lá. **Decisão (Diogo):** cabem 1.500 peças na loja toda (`capacidade_pecas`). Encher reparte o espaço
+para todos os tamanhos durarem o mesmo tempo, em atados; a cobertura não passa do limite e avisa o que não coube.
+~~O que está para recolher ocupa lugar até alguém dizer o contrário (chave na tela)~~ (ver acima): em 28/12 eram 734 de 1.236
+peças, e contar com esse espaço sem recolher lotaria a loja. Enche-se **uma loja por vez**: duas juntas
+disputariam a mesma sobra do CD, e a primeira do cadastro levaria tudo.
+**As 1.500 são só fardamento (Diogo, 28/12):** tênis tem limite próprio (100 pares) e meia, cueca e papelaria não
+contam. Só fardamento se recolhe. Antes, produto sem colégio era lido como um colégio chamado "nan", que loja nenhuma
+atende, e por isso 251 meias, tênis e cadernos apareciam para recolher em Mossoró.
+O lote e o recolhimento são **duas transferências**, cada uma com seu papel; o do recolhimento diz de onde sai.
+
+## 2026-12 · Cada transferência diz como foi calculada
+Pedido do Diogo, para saber o que foi pensado em cada envio. A lista e a transferência aberta mostram os dias de
+cobertura, a entrega somada e se era para encher a loja; no recolhimento, o horizonte da sobra. Vale o que foi usado
+no dia: mudar as Configurações depois não altera o texto.
+
+## 2026-12 · Venda lida pela metade sai da conta
+Um item chegou sem o pedido (gravado durante a leitura), ficou sem data e parou a Logística e o Simulador. O loader
+descarta item sem data; a venda entra inteira na leitura seguinte.
+
 ## 2026-12 · Reposição com dois objetivos: cobrir dias ou encher gavetas
 O 1º lote de Natal não encheu as gavetas: a meta era 4 dias de venda e a gaveta só entrava como limite.
 **Decisão (Diogo):** escolher o objetivo por lote. É um motor só com duas metas, para os números não divergirem.

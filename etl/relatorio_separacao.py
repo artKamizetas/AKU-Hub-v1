@@ -98,12 +98,18 @@ def _tamanho_html(tamanho, qtd: int, no_cd, pouco: int) -> str:
             '<span class="est anotar"></span></span>')
 
 
-def _secao_loja(loja: str, linhas: list, data_texto: str, pouco: int, codigo: str = "") -> str:
+def _secao_loja(loja: str, linhas: list, data_texto: str, pouco: int, codigo: str = "",
+                origem: str = "CD") -> str:
     total = sum(l["total"] for l in linhas)
+    do_cd = origem == "CD"
+    onde = "no CD" if do_cd else f"em {html.escape(origem)}"
+    codigo = " " + html.escape(codigo) if codigo else ""
+    titulo = (f"Separação{codigo} — {html.escape(str(loja))}" if do_cd
+              else f"Recolhimento{codigo} — {html.escape(origem)} → {html.escape(str(loja))}")
     partes = [
         "<section>",
         "<header>",
-        f"<h1>Separação{' ' + html.escape(codigo) if codigo else ''} — {html.escape(str(loja))}</h1>",
+        f"<h1>{titulo}</h1>",
         f'<div class="resumo">{html.escape(data_texto)}<br>'
         f"<b>{total}</b> peças · {len(linhas)} modelos</div>",
         "</header>",
@@ -111,9 +117,9 @@ def _secao_loja(loja: str, linhas: list, data_texto: str, pouco: int, codigo: st
     legenda = ("Número grande = quantas separar. <b>Espaço em branco</b> = escreva quantas você separou de fato "
                "(0 se não encontrou).")
     if any(l["no_cd"] for l in linhas):
-        legenda += (" <b>est:</b> = estoque do tamanho no CD antes de separar. "
-                    f"Borda grossa = tem pouco (até {pouco}): procure também entre os outros "
-                    "tamanhos do modelo no nicho antes de marcar como não encontrado.")
+        legenda += (f" <b>est:</b> = estoque do tamanho {onde} antes de separar. "
+                    + (f"Borda grossa = tem pouco (até {pouco}): procure também entre os outros "
+                       "tamanhos do modelo no nicho antes de marcar como não encontrado." if do_cd else ""))
     partes.append(f'<p class="legenda">{legenda}</p>')
     colegio_atual = None
     for linha in linhas:
@@ -135,7 +141,7 @@ def _secao_loja(loja: str, linhas: list, data_texto: str, pouco: int, codigo: st
     if colegio_atual is not None:
         partes.append("</tbody></table>")
     partes.append('<div class="rodape"><div>Separado por</div><div>Conferido por</div>'
-                  "<div>Recebido na loja por</div></div>")
+                  f"<div>Recebido {'na loja' if do_cd else 'no ' + html.escape(str(loja))} por</div></div>")
     partes.append("</section>")
     return "\n".join(partes)
 
@@ -183,12 +189,14 @@ def montar_conferencia_html(df: pd.DataFrame, codigo: str, origem: str, destino:
 
 
 def montar_html(df: pd.DataFrame, data=None, imprimir_ao_abrir: bool = False,
-                pouco: int = 5, codigo: str = "") -> str:
+                pouco: int = 5, codigo: str = "", origem: str = "CD") -> str:
     """
     Documento HTML (A4, CSS de impressão) da separação. Uma página por loja.
     `imprimir_ao_abrir=True` chama o diálogo de impressão do navegador ao carregar.
     `pouco`: saldo do CD até o qual o tamanho sai destacado (a página passa um atado).
     `codigo`: número da transferência no título (ex.: "T-0012").
+    `origem`: de onde as peças saem. Fora do CD, o documento é um Recolhimento, sem
+    a borda de "tem pouco" (é aviso sobre os nichos do CD).
     """
     data_texto = pd.Timestamp.now() if data is None else pd.Timestamp(data)
     data_texto = data_texto.strftime("%d/%m/%Y %H:%M")
@@ -196,7 +204,8 @@ def montar_html(df: pd.DataFrame, data=None, imprimir_ao_abrir: bool = False,
 
     corpo = []
     for loja in dict.fromkeys(l["loja"] for l in linhas):
-        corpo.append(_secao_loja(loja, [l for l in linhas if l["loja"] == loja], data_texto, pouco, codigo))
+        corpo.append(_secao_loja(loja, [l for l in linhas if l["loja"] == loja], data_texto,
+                                  pouco if origem == "CD" else -1, codigo, origem))
     if not corpo:
         corpo.append(f'<p class="vazio">Nada a separar em {html.escape(data_texto)}.</p>')
 

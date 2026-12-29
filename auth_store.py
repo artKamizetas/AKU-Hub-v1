@@ -125,7 +125,7 @@ class RepositorioUsuarios:
     # -----------------------------------------------------------------
     # Escrita (não degrada: não se grava em tabela inexistente)
     # -----------------------------------------------------------------
-    def criar(self, email: str, nome: str, role: str, usuario: str) -> dict:
+    def criar(self, email: str, nome: str, role: str, usuario: str, local: str = "") -> dict:
         """Convite do admin — a ÚNICA porta de entrada na allowlist."""
         email = normalizar_email(email)
         if not email_valido(email):
@@ -143,6 +143,7 @@ class RepositorioUsuarios:
                 "criado_por": usuario,
                 "atualizado_em": agora,
                 "atualizado_por": usuario,
+                **({"local": local} if local else {}),      # DDL 014
             }])
         except Exception as exc:
             if getattr(exc, "code", "") == "23505" or "23505" in str(exc):
@@ -158,7 +159,7 @@ class RepositorioUsuarios:
         linha: são poucas, e assim `atualizado_por` fica legível — dois admins
         editando ao mesmo tempo só colidem nas linhas que ambos tocaram.
 
-        Escreve apenas nome/role/ativo: e-mail é PK e o resto é do sistema.
+        Escreve apenas nome/role/ativo (e local, quando a linha o traz): e-mail é PK e o resto é do sistema.
         """
         agora = _agora_iso()
         gravadas = 0
@@ -175,6 +176,7 @@ class RepositorioUsuarios:
                 "ativo": bool(linha.get("ativo")),
                 "atualizado_em": agora,
                 "atualizado_por": usuario,
+                **({"local": str(linha["local"] or "")} if "local" in linha else {}),
             })
             gravadas += 1
         return gravadas

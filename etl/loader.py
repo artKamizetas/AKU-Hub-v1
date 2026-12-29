@@ -499,6 +499,15 @@ def invalidar_cache_dados() -> None:
     _ler_supabase.clear()
 
 
+def _sem_pedido_incompleto(itens: pd.DataFrame) -> pd.DataFrame:
+    """
+    Tira os itens sem data: a venda estava sendo gravada durante a leitura e o
+    pedido dela ainda não tinha chegado. Volta sozinha na leitura seguinte; se
+    ficasse, uma única linha derrubaria o cálculo de demanda.
+    """
+    return itens[itens["Data"].notna()].copy()
+
+
 @st.cache_data(ttl=3600)
 def carregar_dados(_progresso=None) -> dict:
     """
@@ -594,7 +603,7 @@ def carregar_dados(_progresso=None) -> dict:
         df["Desconto Item"].astype(str).str.replace(",", "."), errors="coerce"
     ).fillna(0)
     df["Data"] = converter_serie_data(df["Data"])
-    dados["itens"] = df
+    dados["itens"] = _sem_pedido_incompleto(df)
 
     # --- Produtos ---
     df = todas_abas["Produtos"].copy()

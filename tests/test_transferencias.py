@@ -110,8 +110,11 @@ class TestRegras:
 
     def test_movimentos_somam_e_usam_a_separada(self):
         itens = [item("1", 5, 3), item("2", 2, 0), item("1", 4, transferencia_id="t2")]
-        saindo, chegando = r.movimentos([transf(), transf(id="t2")], itens, pd.Timestamp.now(tz="UTC"))
-        assert saindo == {("1", "CD"): 7} and chegando == {("1", "N"): 7}
+        agora = pd.Timestamp.now(tz="UTC")
+        saindo, chegando, a_sair = r.movimentos([transf(), transf(id="t2")], itens, agora)
+        assert saindo == a_sair == {("1", "CD"): 7} and chegando == {("1", "N"): 7}
+        saindo, _, a_sair = r.movimentos([transf(r.LANCANDO), transf(id="t2")], itens, agora)
+        assert saindo == {("1", "CD"): 7} and a_sair == {("1", "CD"): 4}        # o carro da 1ª já saiu
 
     def test_impressao_leva_o_numero(self):
         doc = relatorio_separacao.montar_html(
@@ -531,7 +534,7 @@ def _cab(status, **k):
 
 def test_proximo_passo_diz_quem_age():
     assert r.proximo_passo(_cab(r.EM_SEPARACAO)) == "CD separa e confere"
-    assert r.proximo_passo(_cab(r.FINALIZADA)) == "Natal confirma o recebimento"
+    assert r.proximo_passo(_cab(r.FINALIZADA)) == "Natal confirma que recebeu"
     assert r.proximo_passo(_cab(r.FINALIZADA, recebimento=r.RECEBIDA)) == ""
 
 
@@ -542,6 +545,34 @@ def test_trilha():
     assert {e for _, e in r.etapas(_cab(r.FINALIZADA, recebimento=r.RECEBIDA))} == {"feita"}
     ajuste = _cab(r.SEPARADA, tipo=r.AJUSTE, recebimento=r.NAO_SE_APLICA)
     assert r.etapas(ajuste) == [("Lançar no Bling", "atual")] and r.etapas(_cab(r.CANCELADA)) == []
+
+
+def test_quem_faz_o_que():
+    envio, volta = _cab(r.RASCUNHO), _cab(r.RASCUNHO, tipo=r.RECOLHIMENTO, origem="Natal", destino="CD")
+    chegando = _cab(r.FINALIZADA)
+    assert r.pode_aprovar(envio, "supervisor") and not r.pode_aprovar(envio, "estoque")
+    assert r.pode_aprovar(volta, "loja")
+    # A loja vê o recolhimento dela e o que está a caminho; nunca o lote ainda no CD nem o da outra loja
+    assert [r.visivel(t, "loja", "Natal") for t in (envio, volta, chegando)] == [False, True, True]
+    assert not any(r.visivel(t, "loja", "Mossoró") for t in (envio, volta, chegando))
+    assert r.visivel(envio, "estoque", "") and r.visivel(envio, "estoque", "CD")
+    assert r.pode_receber(chegando, "Natal") and r.pode_receber(chegando) and not r.pode_receber(chegando, "CD")
+    assert r.pode_despachar(volta, "Natal") and not r.pode_despachar(volta, "CD")
+
+
+def test_voltar_ao_rascunho_apaga_a_contagem():
+    repo = TransfFake()
+    t = repo.criar(CD, NATAL, [item("1", 5), item("2", 3)], "u@x")
+    repo.transicionar(t["id"], r.RASCUNHO, r.EM_SEPARACAO, "u@x")
+    repo.salvar_quantidades("quantidade_separada", {repo.listar_itens([t["id"]])[0]["id"]: 2})
+    assert repo.voltar_rascunho(t["id"], "u@x")
+    assert _t(repo, t["id"])["status"] == r.RASCUNHO
+    assert [r.quantidade_efetiva(i) for i in repo.listar_itens([t["id"]])] == [5, 3]
+
+
+def test_atrasada_passa_de_um_dia_sem_contar_domingo():
+    t = {"atualizado_em": "2026-12-26T18:00:00Z"}                          # sábado
+    assert not r.atrasada(t, "2026-12-28T12:00:00Z") and r.atrasada(t, "2026-12-28T19:00:00Z")
 
 
 def test_parada_ha():
@@ -599,3 +630,12 @@ def test_modo_do_lote_fica_na_transferencia():
     cd, loja = {"nome": "CD", "deposito_id": "1"}, {"nome": "Natal", "deposito_id": "2"}
     assert repo.criar(cd, loja, [], "u", r.AVULSA, modo="Encher gavetas")["modo"] == "Encher gavetas"
     assert "modo" not in repo.criar(cd, loja, [], "u", r.AVULSA)
+
+
+def test_como_foi_calculada():
+    assert r.descrever_calculo(15, 2) == "Cobertura de 15 dias + 2 de entrega"
+    assert r.descrever_calculo(1) == "Cobertura de 1 dia"
+    assert r.descrever_calculo(7, 2, encher=True) == "Encher a loja (mínimo de 7 dias + 2 de entrega)"
+    assert r.calculo({"modo": "Cobertura de 15 dias", "tipo": r.REPOSICAO}) == "Cobertura de 15 dias"
+    assert r.calculo({"modo": None, "tipo": r.REPOSICAO}) == r.calculo({}) == "Não registrado"
+    assert r.calculo({"tipo": r.AVULSA}) == "Manual" and r.calculo({"tipo": r.PERDA}) == "Divergência"

@@ -69,7 +69,7 @@ transferencias/             # Transferências entre depósitos (schema app + lan
 pages/
   0_Home.py                 # Tela inicial / status do sistema
   1_Daily.py                # Dashboard Comercial — metas, reunião do dia, vendedores, colégios, fila/falta, análise livre
-  2_Logistica.py            # Reposição de Loja — filas (separar / falta no CD / recolher) + relatório de separação impresso
+  2_Logistica.py            # Reposição de Loja — um lote por loja; filas (separar / falta no CD / recolher) → gera a transferência
   3_Fabrica.py              # "Simulador de Produção" — PCP tático (Sugestão por SKU) + planejamento anual (Visão Geral/rodadas), ambos usando etl/demanda.py como base comum; botão admin "Congelar rodada" → pedidos/
   4_Pedidos.py              # (Admin) Pedidos de Compra — rodadas congeladas, rascunhos, edição, PRONTO, emissão Bling+Olist
   6_Transferencias.py       # Transferências: ajustar, separar, conferir, finalizar
@@ -515,14 +515,20 @@ Separar            = max(Alvo − estoque da loja, 0), rateado pelo saldo do CD
   donos por mês). *Quanto vai dentro*: o alvo do dia, até a capacidade da vaga. Vaga por
   super categoria: inteira, meia (`meia_gaveta`) ou nenhuma (`so_arara = {tipo: peças por
   tamanho}`, ex.: Moletom). Arara de `exposicao_minima` (2) a `exposicao_maxima` (3), a 3ª
-  só para o que a gaveta não cobriu. `gavetas` AUSENTE = sem teto (Mossoró até a fase 2);
+  só para o que a gaveta não cobriu. `gavetas` AUSENTE = vale `capacidade_pecas` (abaixo) ou, sem ela, sem teto;
   `0` = só a arara. `logistica.mapa_de_gavetas` recebe a fila INTEIRA (filtro não muda
   gaveta); o editor é validado por `config_edicao.aplicar_edicao_mapa`.
 - **Dois objetivos, um motor** (`processar_logistica(encher=, cobertura_dias=)`, escolha no topo da Logística):
-  *Repor por cobertura* e *Encher gavetas*. Encher parte do alvo da cobertura e o sobe até lotar a vaga
+  *Repor por cobertura* e *Encher a loja* (uma loja por vez: `encher=(nome,)`). Encher parte do alvo da cobertura e o sobe até lotar a vaga
   (`reposicao.alvos_para_encher`), só com o que sobra no CD depois da cobertura de TODAS as lojas, até o menor entre
   a venda da alta e a do horizonte; tamanho sem CD cede o lugar. Não crie um segundo cálculo de demanda. Os dias
-  valem só para o lote; o rótulo vai em `transferencia.modo` (DDL 013, informativo).
+  valem só para o lote; o rótulo vai em `transferencia.modo` (DDL 013, informativo), escrito por
+  `regras.descrever_calculo`/`descrever_recolhimento` e lido na tela sempre por `regras.calculo(t)`.
+- **Loja com capacidade em peças** (`lojas[loja].capacidade_pecas`, Mossoró 1.500; só sem `gavetas`): o teto é da loja
+  inteira, **só para fardamento**: `reposicao.tipo_do_produto` separa Fardamento (tem colégio ou super categoria) de
+  Tênis (`capacidade_tenis`) e Miudeza (sem limite); só fardamento se recolhe, ocupa gaveta e vem em atado. `_max_envio` limita cada SKU antes do rateio; o corte vai em `NaoCoube`, nunca em `Falta` (que é do CD).
+  Encher = `reposicao.encher_loja` (mesmos dias para todos, em atados). Recolhimento só libera espaço quando o
+  carro sai (`ASair`, 3º item de `movimentos`). `logistica.lotacao` alimenta a linha de ocupação; passe a fila INTEIRA.
 - **Rateio "quem zera primeiro"** (`ratear_cd`): só quando o CD não cobre as lojas; peça a
   peça pela menor cobertura em dias. Invariante com teste: **Σ Separar ≤ saldo do CD** (o
   motor antigo prometia o mesmo estoque às duas lojas).
@@ -551,6 +557,12 @@ Separar            = max(Alvo − estoque da loja, 0), rateado pelo saldo do CD
 ## Transferências (transferencias/ + pages/6_Transferencias.py)
 
 Spec: `docs/requisitos/transferencias.md`. Nasce na Logística ("Gerar transferência", uma por loja).
+- **Processo:** envio = supervisor aprova → CD separa → **"Carro saiu" lança no Bling** → loja "Recebi tudo"; no
+  recolhimento a loja conta e despacha, e o CD recebe. Quem faz o quê: `regras.visivel/pode_aprovar/pode_despachar/
+  pode_receber` com `auth.local_atual()` (`app.usuario.local`, DDL 014; vazio = todos). Não decida por role na página.
+- **Calendário** (`reposicao.lojas[loja].envio_alta/envio_baixa/lote_minimo`): `reposicao.cobertura_do_lote` dá os dias
+  de cada loja (até o envio seguinte, sem feriado, piso na fase) e entra em `cobertura_dias={loja: dias}`. Mínimo só avisa.
+  `lojas` é gravado inteiro por DOIS blocos da 5_Configuracoes: cada um devolve os campos do outro.
 - **Estados:** RASCUNHO → EM_SEPARACAO → SEPARADA → LANCANDO → FINALIZADA (CANCELADA até SEPARADA), por
   compare-and-swap. `quantidade_pedida` só muda em RASCUNHO e `quantidade_separada` só em EM_SEPARACAO
   (trigger do DDL 011). `quantidade_separada` nula = igual à pedida: use `regras.quantidade_efetiva`.
@@ -565,7 +577,7 @@ Spec: `docs/requisitos/transferencias.md`. Nasce na Logística ("Gerar transfer�
 - **Recebimento e divergências** (DDL 012): `recebimento` PENDENTE → RECEBIDA é gestão interna. Diferença vira
   `app.transferencia_pendencia`; `repo.resolver` aplica a decisão e cria o AJUSTE (ou PERDA, que só tem
   saída: use `regras.pernas(t)`, nunca `PERNAS` direto) já SEPARADA, para lançar pelo mesmo caminho. "Trocada"
-  = FALTOU + SOBROU. Cancelar o ajuste reabre a pendência (trigger). Perfil `loja` só vê A receber.
+  = FALTOU + SOBROU. Cancelar o ajuste reabre a pendência (trigger). Perfil `loja` só vê o que chega nela e os recolhimentos dela.
 - **Tela:** lista → trilha → botões → tabela. `ui_editor.editor_autosalvo` grava por célula: o DataFrame-base fica
   congelado (mudá-lo apaga a edição) e `tudo_salvo()` trava o avanço se a gravação falhou. O lançamento roda em
   `st.dialog`. `st.iframe` de impressão vai FORA da linha de botões. A loja confere pela folha

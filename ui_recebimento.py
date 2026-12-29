@@ -13,7 +13,7 @@ from pedidos import builder, catalogo
 from transferencias import regras
 from ui_carga import carregar_com_feedback
 from ui_editor import editor_autosalvo, tudo_salvo
-from ui_tabelas import col_pecas, col_produto, col_sku, col_tamanho, num
+from ui_tabelas import FILA, exibir, col_pecas, col_produto, col_sku, col_tamanho, num
 
 
 def escolher_produto(chave: str, excluir: set, rotulo_botao: str = "Incluir"):
@@ -52,7 +52,7 @@ def imprimir_conferencia(area, t: dict, itens: list, tipo: str = "secondary") ->
 
 @st.fragment
 def secao_receber(repo, t: dict, itens: list, usuario: str, agir) -> None:
-    """Baixa do recebimento a partir da folha conferida: digita-se só a diferença."""
+    """"Recebi tudo" num clique; a conferência item a item só abre se houver diferença."""
     cod = regras.codigo(t["numero"])
     rascunho = t.get("recebimento_rascunho") or {"linhas": {}, "extras": []}
     extras = rascunho["extras"]
@@ -75,6 +75,23 @@ def secao_receber(repo, t: dict, itens: list, usuario: str, agir) -> None:
             todas.setdefault(ident, {}).update(campos)
         _guardar(todas, extras)
 
+    tem_dif = f"tr_temdif_{t['id']}"
+    enviadas = sum(l["enviada"] for l in linhas)
+    if not (st.session_state.get(tem_dif) or rascunho["linhas"] or extras):
+        papel = st.empty()
+        st.markdown(f"**{num(enviadas)} peças** saíram {'do CD' if t['origem'] == 'CD' else 'de ' + t['origem']}. Conferir é opcional: basta avisar que chegou.")
+        with st.container(horizontal=True, vertical_alignment="center"):
+            if st.button("Recebi tudo", icon=":material/check_circle:", type="primary"):
+                agir(lambda: repo.receber(t, [], usuario), f"{cod} recebida em {t['destino']}.")
+            if st.button("Tem diferença", icon=":material/difference:"):
+                st.session_state[tem_dif] = True
+                st.rerun(scope="fragment")
+            imprimir_conferencia(papel, t, itens)
+        exibir(pd.DataFrame(linhas)[["sku", "tamanho", "enviada", "produto"]], FILA, {
+            "sku": col_sku(), "tamanho": col_tamanho(), "enviada": col_pecas("Enviada"),
+            "produto": col_produto(largura="large")})
+        return
+
     try:
         n, problema = len(regras.divergencias(itens, linhas, extras)), ""
     except ValueError as e:
@@ -83,6 +100,9 @@ def secao_receber(repo, t: dict, itens: list, usuario: str, agir) -> None:
     with st.container(horizontal=True, vertical_alignment="center"):
         confirmar = st.button("Confirmar recebimento", icon=":material/check_circle:", type="primary",
                               disabled=bool(problema))
+        if not (rascunho["linhas"] or extras) and st.button("Voltar", icon=":material/undo:"):
+            st.session_state.pop(tem_dif, None)
+            st.rerun(scope="fragment")
         imprimir_conferencia(papel, t, itens)
         st.markdown(f":orange[**{num(n)} diferença{'s' if n > 1 else ''}** anotada{'s' if n > 1 else ''}]" if n
                     else "Sem diferenças até agora")
@@ -163,7 +183,7 @@ def _resolver(repo, t: dict, grupo: list, escolhidas: dict, usuario: str, avisar
     if ajustes:
         st.session_state["tr_aberta"] = ajustes[0]["id"]
     cods = ", ".join(regras.codigo(a["numero"]) for a in ajustes)
-    feito = f"Ajuste criado: {cods}. Falta finalizar no Bling" + (
+    feito = f"Ajuste criado: {cods}. Falta lançar no Bling" + (
         ", um de cada vez." if len(ajustes) > 1 else ".") if ajustes else "Divergência encerrada. Nada mudou no Bling."
     if erro:
         avisar("error", f"Não foi possível resolver tudo: {erro}" + (f" Já criado: {cods}." if ajustes else ""))
