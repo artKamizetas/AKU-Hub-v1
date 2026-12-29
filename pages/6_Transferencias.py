@@ -22,6 +22,7 @@ from transferencias import lancador, regras
 from transferencias.repositorio import obter_repositorio_transferencias
 from ui_editor import editor_autosalvo, tudo_salvo
 from ui_recebimento import escolher_produto, imprimir_conferencia, secao_divergencias, secao_receber
+from ui_revisao import carregar as carregar_revisao, secao_revisao
 from ui_seletor import seletor_com_contagem
 from ui_tabelas import (
     FILA, exibir, num,
@@ -106,8 +107,18 @@ historico = [t for t in minhas if t["status"] not in regras.ABERTAS and not regr
 aberta_id = st.session_state.pop("tr_aberta", None)
 if aberta_id:
     st.session_state["tr_visao"] = "Em andamento"
-contagens = {"Em andamento": len(andamento)} if so_loja else {
-    "Em andamento": len(andamento), "Divergências": len(pendencias), "Histórico": len(historico)}
+try:
+    revisao_ = carregar_revisao(repo, todas, local)
+except Exception as e:
+    revisao_ = None
+    st.warning(f"Não foi possível montar a revisão de estoque: {e}", icon=":material/warning:")
+contagens = {"Em andamento": len(andamento)}
+if not so_loja:
+    contagens["Divergências"] = len(pendencias)
+if revisao_ and (local or not so_loja):
+    contagens["Revisão de estoque"] = len(revisao_["linhas"]) + len(revisao_["vivas"])
+if not so_loja:
+    contagens["Histórico"] = len(historico)
 with st.container(horizontal=True, vertical_alignment="center"):
     visao = seletor_com_contagem("Mostrar", contagens, "tr_visao", label_visibility="collapsed")
     if not so_loja:
@@ -120,6 +131,10 @@ if visao == "Divergências":
     faltantes = {p["transferencia_id"] for p in pendencias} - {t["id"] for t in todas}
     secao_divergencias(repo, pendencias, {t["id"]: t for t in todas + repo.obter(list(faltantes))},
                        usuario, role, _msg)
+    st.stop()
+
+if visao == "Revisão de estoque":
+    secao_revisao(repo, revisao_, usuario, nome, role, local, _msg)
     st.stop()
 
 lista = historico if visao == "Histórico" else andamento

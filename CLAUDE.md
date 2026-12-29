@@ -27,6 +27,7 @@ auth.py                     # Login Google (OIDC nativo do Streamlit) + autoriza
 auth_store.py               # Porta de app.usuario (allowlist de acesso); PURO exceto o cache
 ui_carga.py                 # Porta ÚNICA de carregamento das páginas (spinner + rodapé de frescor)
 ui_recebimento.py           # Baixa do recebimento e Divergências da página Transferências
+ui_revisao.py               # Aba Revisão de estoque da página Transferências
 ui_editor.py                # data_editor que grava cada célula na hora (Transferências)
 ui_seletor.py               # Seletor com contagem no rótulo sem perder a escolha
 ui_tabelas.py               # Padrão ÚNICO das tabelas: tipo (fila/memória/placar/editor), altura, colunas prontas, números pt-BR
@@ -65,6 +66,7 @@ pedidos/                    # Domínio TRANSACIONAL de Pedidos de Compra (etl/ s
 transferencias/             # Transferências entre depósitos (schema app + lançamento no Bling)
   regras.py                 # Puro: estados, quantidade efetiva, diferenças, reserva (movimentos)
   lancador.py               # Caso de uso: saída + entrada por SKU no Bling, retomável
+  revisao.py                # Revisão de estoque: o que contar (calculado), contagem × Bling, correção pela diferença
   repositorio.py            # Porta de app.transferencia/_item (herda GatewayApp de pedidos/repositorio)
 pages/
   0_Home.py                 # Tela inicial / status do sistema
@@ -534,11 +536,17 @@ Separar            = max(Alvo − estoque da loja, 0), rateado pelo saldo do CD
   motor antigo prometia o mesmo estoque às duas lojas).
 - **Atados** (`separar_em_atados`, `pecas_por_atado` = 5): o CD guarda atados de 5 + um menor
   com a sobra. Depois do rateio, Separar SOBE até fechar atado (ou levar o menor inteiro) só
-  se couber na arara/gaveta sem tomar o alvo de outro tamanho, se a loja vender no horizonte e
-  se o CD tiver saldo; senão sai o exato, solto — nunca desce. `Separar` pode passar da
+  se couber na arara/gaveta sem tomar o alvo de outro tamanho, se a loja vender no horizonte
+  (ou numa alta inteira, a mesma folga do Excesso) e se o CD tiver saldo; senão sai o exato, solto — nunca desce. A
+  capacidade em peças da loja (`capacidade_pecas`) NÃO trava o arredondamento, salvo `lojas[loja].fechar_atado = False`.
+- **Tudo do CD** (`reposicao.mandar_tudo = {loja: [colégios]}`, marcado no sortimento): o lote leva o saldo do CD, à frente do
+  resto e passando do limite, mas para em `piso_da_loja` — a MESMA conta do Excesso, senão a peça recolhida voltaria no
+  lote seguinte. Regra nova da reposição nasce como parâmetro com tela, não como constante. `Separar` pode passar da
   `Necessidade`; `Alvo` não muda. Colunas `Atados` (texto) e `DesfazAtado`.
-- **Excesso** só conta o que a loja não vende em `recolher_horizonte_dias` (120). A tela
-  indica; nada é movimentado.
+- **Excesso** só conta o que passa da venda de `recolher_horizonte_dias` (120, para a frente) **e de uma alta inteira
+  com segurança** (`venda_das_altas`: a projetada ou a melhor das 2 últimas). Não volte só ao horizonte: em abril ele
+  não vê a alta e recolheria o que dezembro vende. Fica sempre 1 de cada tamanho (`reserva_tamanho`; nº de altas em `altas_na_sobra`) e o que está a
+  caminho não se recolhe. A tela indica; nada é movimentado.
 - **Saldo negativo** (loja ou CD) → `Corrigir estoque`, sem sugestão.
 - **Em trânsito**: o espelho NÃO tem pedidos de compra. `em_transito=` é a porta pronta; a
   fonte decidida é a pipeline (`docs/requisitos/espelho-pedidos-compra.md`). Não sincronize
@@ -578,6 +586,10 @@ Spec: `docs/requisitos/transferencias.md`. Nasce na Logística ("Gerar transfer�
   `app.transferencia_pendencia`; `repo.resolver` aplica a decisão e cria o AJUSTE (ou PERDA, que só tem
   saída: use `regras.pernas(t)`, nunca `PERNAS` direto) já SEPARADA, para lançar pelo mesmo caminho. "Trocada"
   = FALTOU + SOBROU. Cancelar o ajuste reabre a pendência (trigger). Perfil `loja` só vê o que chega nela e os recolhimentos dela.
+- **Revisão de estoque** (`revisao.py`, `ui_revisao.py`, DDL 015): `a_contar` CALCULA a lista (separou menos que o pedido,
+  divergência já resolvida; negativos por interruptor) — não grave divergência de separação em `transferencia_pendencia`: as
+  decisões de lá desfazem lançamento que nunca existiu. Só a contagem é gravada, com o saldo do Bling lido na hora, e vai ao Bling
+  a DIFERENÇA (+ já separadas), só por supervisor/admin. `em_movimento` recusa produto cuja peça não se sabe de que lado está.
 - **Tela:** lista → trilha → botões → tabela. `ui_editor.editor_autosalvo` grava por célula: o DataFrame-base fica
   congelado (mudá-lo apaga a edição) e `tudo_salvo()` trava o avanço se a gravação falhou. O lançamento roda em
   `st.dialog`. `st.iframe` de impressão vai FORA da linha de botões. A loja confere pela folha

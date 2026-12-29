@@ -9,6 +9,30 @@ Records). Adicione no topo as mais recentes.
 
 ---
 
+## 2026-12 · Regras de reposição saem do código para a tela
+Reserva por tamanho, número de altas da sobra, fechar atado por loja e "Tudo do CD" (colégio × loja) viraram parâmetros
+em Configurações → Reposição de Loja. "Tudo do CD" para na mesma conta do recolhimento: ao pé da letra, o DRM que a
+T-0008 devolve seria mandado de volta no lote seguinte. Travas do Bling e ordem das etapas seguem fixas, de propósito.
+
+## 2026-12 · Fechar atado vale mais que o limite de peças da loja
+A T-0010 encheu Mossoró até 1.500 e, sem espaço para arredondar, 31 de 52 SKUs saíram com atado quebrado. O limite é
+uma estimativa e abrir atado custa trabalho ao CD: o arredondamento agora pode passar do limite (nunca do que a loja
+vende numa alta). Loja já cheia continua sem receber nada.
+
+## 2026-12 · Recolhimento guarda uma alta inteira na loja
+Pedido do Diogo ao ver a T-0008. A sobra era medida só pelos próximos 120 dias: em 29/12 faltava dezembro, e entre
+março e julho a janela não veria a alta e recolheria o que ela vende. Agora também fica uma alta inteira com segurança, a
+projetada ou a melhor das duas últimas. No mesmo dia, a sugestão caiu de 679 para 396 peças em Natal (já com a reserva abaixo).
+Fica também 1 peça de cada tamanho, mesmo sem venda, como reserva caso apareça procura.
+
+## 2026-12 · Revisão de estoque: a lista se monta sozinha e só a diferença vai ao Bling
+A T-0005 e a T-0009 saíram com 41 SKUs a menos que o pedido (163 peças) e nada cobrava a conferência do CD.
+- **Lista calculada das transferências, só a contagem é gravada.** Gravar cada divergência exigiria carga
+  retroativa e um segundo lugar para manter em dia.
+- **Diferença, não balanço**: o balanço apagaria as vendas entre a contagem e o lançamento.
+- **Fora da aba Divergências**: lá a decisão desfaz lançamento feito no destino, e estas peças nunca foram lançadas.
+Spec: `docs/requisitos/transferencias.md`, entrega 4.
+
 ## 2026-12 · Reposição e Transferências revistas a partir do processo
 As telas nasceram parte a parte; o Diogo pediu o processo de negócio antes de mais melhorias. **Decisões dele:**
 dias de envio e lote mínimo por loja, configuráveis (hoje: Natal de segunda a sábado, sem mínimo por ser perto;

@@ -17,6 +17,7 @@ from transferencias import regras
 TAB = "transferencia"
 TAB_ITEM = "transferencia_item"
 TAB_PEND = "transferencia_pendencia"          # DDL 012
+TAB_CONT = "contagem_estoque"                 # DDL 015
 _MSG_DDL = ("Transferências exigem a migração docs/sql/011_app_transferencia.sql — rode "
             "`python scripts/migrar.py aplicar`.")
 _LOTE_IDS = 100
@@ -253,6 +254,58 @@ class RepositorioTransferencias(GatewayApp):
 
     def anotar_erro(self, item_id: str, erro: str) -> None:
         self._atualizar(TAB_ITEM, {"id": item_id}, {"lancamento_erro": str(erro)[:300]})
+
+
+    # ---- revisão de estoque (DDL 015) ----
+    def itens_ajustados(self, ids: list) -> list:
+        """Só os itens em que alguém digitou a separada (o resto saiu igual ao pedido)."""
+        linhas, passo = [], 1000
+        for i in range(0, len(ids), _LOTE_IDS):
+            inicio = 0
+            while True:
+                pagina = _ler_com_retry(
+                    lambda: self._client.from_(TAB_ITEM).select("*").in_("transferencia_id", ids[i:i + _LOTE_IDS])
+                    .not_.is_("quantidade_separada", "null").order("id").range(inicio, inicio + passo - 1))
+                linhas.extend(pagina)
+                if len(pagina) < passo:
+                    break
+                inicio += passo
+        return linhas
+
+    def pendencias_de(self, ids: list) -> list:
+        """Divergências (abertas e resolvidas) das transferências."""
+        return self._selecionar_in(TAB_PEND, "transferencia_id", ids) if ids else []
+
+    def listar_contagens(self):
+        """Contagens vivas e encerradas; None = falta aplicar o DDL 015."""
+        try:
+            return self._selecionar_in(TAB_CONT, "status", ["CONTADA", "ENVIANDO", "FEITA"])
+        except Exception as exc:
+            if _e_tabela_ausente(exc):
+                return None
+            raise
+
+    def gravar_contagens(self, linhas: list) -> list:
+        agora = _agora_iso()
+        try:
+            return self._inserir(TAB_CONT, [
+                {**l, "resolvido_em": agora if l["status"] == "FEITA" else None} for l in linhas])
+        except Exception as exc:
+            if _e_tabela_ausente(exc):
+                raise MigracaoPendente("A contagem exige a migração docs/sql/015_app_contagem_estoque.sql.") from exc
+            if _e_violacao_unique(exc):
+                raise ItemJaExiste("Outra pessoa acabou de registrar um destes produtos. "
+                                   "Nada foi gravado: recarregue a página.") from exc
+            raise
+
+    def mudar_contagem(self, contagem_id: str, de: str, para: str, usuario: str,
+                       lancamento_id: str = None, erro: str = None) -> bool:
+        """Compare-and-swap do status. False = outra pessoa mudou antes."""
+        valores = {"status": para, "resolvido_por": usuario, "resolvido_em": _agora_iso(),
+                   "lancamento_erro": str(erro)[:300] if erro else None}
+        if lancamento_id:
+            valores["lancamento_id"] = str(lancamento_id)
+        return bool(self._atualizar(TAB_CONT, {"id": contagem_id, "status": de}, valores))
 
 
 def lido_em_utc(carregado_em) -> pd.Timestamp:

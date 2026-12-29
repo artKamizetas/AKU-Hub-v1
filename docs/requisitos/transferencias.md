@@ -99,6 +99,29 @@ diferença vira uma pendência na aba **Divergências** (com aviso na Logística
   compare-and-swap: duas pessoas não geram dois ajustes.
 - Perfil **loja**: vê o que está a caminho dela e os recolhimentos dela.
 
+## Entrega 4: Revisão de estoque (DDL 015)
+Aba da página Transferências: imprimir a folha → contar → digitar → o supervisor corrige no Bling.
+
+**O que entra na lista é calculado, não gravado** (`revisao.a_contar`), então vale também para as
+transferências antigas e ninguém precisa lembrar de lançar:
+- a origem separou **menos que o pedido**;
+- houve divergência no recebimento, já decidida e com o ajuste já lançado no Bling;
+- saldo negativo (atrás de um interruptor: são centenas nas lojas).
+
+O produto sai da lista com uma contagem feita **depois** do fato. Só a contagem é gravada
+(`app.contagem_estoque`: CONTADA → ENVIANDO → FEITA, ou DESCARTADA = contar de novo).
+
+- **Vai ao Bling só a diferença**: `contado + já separadas − saldo do Bling lido ao registrar`. Balanço
+  (operação B) apagaria a venda feita entre contar e lançar. Bateu = encerra sem lançar nada.
+- **Já separadas**: peças fora do nicho com o carro ainda no CD; estão no saldo do Bling, então somam.
+- **Não registra** o produto que está em separação, sendo lançado, chegando sem recebimento, com ajuste por
+  lançar ou com divergência sem decisão: não dá para saber de que lado a peça está.
+- **Uma diferença, uma correção**: índice único garante uma contagem viva por local × produto.
+- Quem conta: qualquer perfil do local. Quem corrige: supervisor ou admin, inclusive a contagem da loja.
+- Folha **cega**: não mostra o saldo do Bling, para ninguém "achar" o número esperado.
+- **Por que não a aba Divergências:** as decisões dela desfazem lançamento que já foi para o destino. A peça não
+  achada na separação nunca foi lançada; "devolver" criaria estoque que não existe.
+
 ## Tela
 
 Lista no topo (número, trajeto, próximo passo e de quem, peças, parada há quanto tempo) → a escolhida abre
@@ -115,5 +138,6 @@ As duas seguem o mesmo fluxo, e quem recebe confirma.
 `transferencias/regras.py` (puro), `transferencias/repositorio.py` (única porta de escrita),
 `transferencias/lancador.py`, `pedidos/integracoes/bling_estoque.py` (cliente),
 `pages/6_Transferencias.py`, `processar_logistica(movimentos=...)`, `ui_recebimento.py`, `ui_editor.py`,
+`transferencias/revisao.py`, `ui_revisao.py`, `docs/sql/015_app_contagem_estoque.sql`,
 `docs/sql/011_app_transferencia.sql`, `docs/sql/012_app_transferencia_recebimento.sql`,
-`tests/test_transferencias.py`.
+`tests/test_transferencias.py`, `tests/test_revisao_estoque.py`.

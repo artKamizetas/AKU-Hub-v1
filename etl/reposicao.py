@@ -48,6 +48,8 @@ DEFAULTS = {
     "aplicar_crescimento": True,
     "recolher_horizonte_dias": 120,
     "pecas_por_atado": 5,
+    "reserva_tamanho": 1,        # o recolhimento nunca deixa menos que isto de um tamanho
+    "altas_na_sobra": 2,         # a sobra olha a melhor destas últimas altas
 }
 
 VAGA_INTEIRA = 1.0
@@ -88,6 +90,7 @@ def parametros(config: dict) -> dict:
                        for s, v in (rep.get("so_arara") or {}).items() if str(s).strip() and v}
     out["mapa_gavetas"] = rep.get("mapa_gavetas") or {}
     out["sortimento"] = rep.get("sortimento") or {}
+    out["mandar_tudo"] = {str(l): {str(c).strip() for c in (cs or [])} for l, cs in (rep.get("mandar_tudo") or {}).items()}
     out["encerrando"] = demanda.colegios_encerrando(config)
     return out
 
@@ -133,6 +136,11 @@ def cobertura_do_lote(params: dict, fase: str, nome_loja: str, data_hoje, aberta
     envios = proximos_envios(dias_de_envio(params, fase, nome_loja), data_hoje, aberta)
     intervalo = (envios[1] - pd.Timestamp(data_hoje).normalize()).days if len(envios) > 1 else 0
     return max(cobertura_da_fase(params, fase), intervalo)
+
+
+def fecha_atado_acima_do_limite(params: dict, nome_loja: str) -> bool:
+    """O lote pode passar da capacidade em peças para não abrir atado? Sem cadastro, sim."""
+    return (params["lojas"].get(nome_loja) or {}).get("fechar_atado") is not False
 
 
 def janela_protecao_dias(params: dict, fase: str, nome_loja: str) -> int:
@@ -573,14 +581,52 @@ def descrever_atados(atados: int, menor: int, soltas: int) -> str:
     return " + ".join(partes)
 
 
-def excesso_loja(estoque_loja, alvo: int, demanda_horizonte: float, em_sortimento: bool) -> int:
+def venda_das_altas(dados: dict, config: dict, quantas: int = 2) -> dict:
     """
-    Peças que podem voltar ao CD. Só é excesso o que a loja não vende no
-    horizonte (`recolher_horizonte_dias`) — sem isso, novembro mandaria recolher
-    o que janeiro vende. Fora do sortimento, todo o estoque é excesso.
+    {(id_produto, loja_id): venda da MELHOR das últimas `quantas` altas completas}.
+    Mais de uma porque alta sem venda pode ter sido falta da peça na loja.
+    """
+    itens = demanda.restringir_a_ativos(dados)["itens"]
+    mapa_loja = dados["pedidos"].set_index("ID")["Loja ID"].to_dict()
+    it = itens[["ID_produto", "ID_pedido", "Quantidade", "Data"]]
+    mes = it["Data"].dt.year * 12 + it["Data"].dt.month
+    melhor = {}
+    for atras in range(quantas):
+        meses = {(ts.year - atras) * 12 + ts.month for ts in demanda._ultima_temporada_alta(config).values()}
+        da_alta = it[mes.isin(meses)]
+        loja = da_alta["ID_pedido"].map(mapa_loja).fillna("").astype(str).str.strip()
+        for k, q in da_alta.groupby([da_alta["ID_produto"], loja])["Quantidade"].sum().items():
+            melhor[k] = max(float(q), melhor.get(k, 0.0))
+    return melhor
+
+
+def piso_da_loja(alvo: int, demanda_horizonte: float, reserva_alta: float = 0.0, reserva_tamanho: int = 1) -> int:
+    """Peças de um tamanho que a loja nunca devolve (ver `excesso_loja`)."""
+    return max(int(alvo), math.ceil(max(float(demanda_horizonte), float(reserva_alta)) - 1e-9), int(reserva_tamanho))
+
+
+def tudo_do_cd(estoque_loja, saldo_cd, piso: int, atado: int) -> int:
+    """
+    Peças a mandar do colégio marcado "tudo do CD": o saldo inteiro, parando no `piso` —
+    além dele o recolhimento traria a peça de volta. Se parar antes, não abre atado.
+    """
+    saldo = max(int(saldo_cd), 0)
+    qtd = max(min(saldo, int(math.floor(piso - float(estoque_loja)))), 0)
+    if atado > 1:
+        while qtd % atado not in (0, saldo % atado):
+            qtd -= 1
+    return qtd
+
+
+def excesso_loja(estoque_loja, alvo: int, demanda_horizonte: float, em_sortimento: bool,
+                 reserva_alta: float = 0.0, reserva_tamanho: int = 1) -> int:
+    """
+    Peças que podem voltar ao CD. Fica na loja o maior entre o alvo, o que ela vende no
+    horizonte (`recolher_horizonte_dias`) e uma ALTA INTEIRA (`reserva_alta`): a janela
+    em dias, sozinha, em abril recolheria o que dezembro vende. Mesmo sem venda, fica
+    `reserva_tamanho` de cada tamanho, caso apareça procura. Fora do sortimento, todo o estoque é excesso.
     """
     estoque = max(float(estoque_loja or 0), 0.0)
     if not em_sortimento:
         return int(math.floor(estoque))
-    piso = max(int(alvo), math.ceil(float(demanda_horizonte) - 1e-9))
-    return max(int(math.floor(estoque - piso)), 0)
+    return max(int(math.floor(estoque - piso_da_loja(alvo, demanda_horizonte, reserva_alta, reserva_tamanho))), 0)

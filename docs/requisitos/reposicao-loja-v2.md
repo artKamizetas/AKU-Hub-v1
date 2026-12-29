@@ -42,7 +42,7 @@ Alvo                        = Alvo ideal limitado pelo espaço (arara + gavetas 
 Necessidade                 = max(Alvo − estoque da loja, 0)
 Separar                     = Necessidade, rateada pelo saldo do CD
 Falta                       = Necessidade − Separar
-Excesso                     = estoque da loja − max(Alvo, demanda da loja no horizonte)
+Excesso                     = estoque da loja − max(Alvo, demanda da loja no horizonte, uma alta inteira + segurança)
 ```
 
 ### 2.1 Demanda por loja
@@ -117,13 +117,16 @@ Garante **Σ Separar ≤ saldo do CD**.
 O CD guarda cada SKU em atados de `pecas_por_atado` (5) e a sobra num atado menor (24 = 4 de 5 +
 1 de 4). Depois do rateio, a quantidade sobe para a próxima que não desfaz atado (múltiplo de 5,
 com ou sem o atado menor inteiro) se as três condições valerem: **cabe** (arara + folga da gaveta,
-já descontado o alvo dos outros tamanhos; em Mossoró, o que resta das 1.500 peças), **vende** (não passa do que a loja vende no horizonte
-do excesso) e **o CD tem** depois de atender as duas lojas. Senão sai a quantidade exata, em peças
+já descontado o alvo dos outros tamanhos; o limite de 1.500 peças de Mossoró não trava: o lote pode passar
+dele para fechar atado), **vende** (não passa do que o Excesso guarda: horizonte ou uma alta inteira) e **o CD tem** depois de atender as duas lojas. Senão sai a quantidade exata, em peças
 soltas. Nunca arredonda para baixo.
 
 ### 2.6 Excesso (recolher)
 Só é excesso o que a loja não vende no horizonte (`recolher_horizonte_dias`, default 120) —
-com horizonte curto, outubro mandaria recolher o que janeiro vende. Fora do sortimento, todo o
+com horizonte curto, outubro mandaria recolher o que janeiro vende — **e** o que passa de uma alta
+inteira com segurança: a projetada ou a melhor das duas últimas, a que for maior (alta sem venda pode ter
+sido falta da peça). A janela em dias, sozinha, em abril não vê a alta seguinte. Mesmo sem venda, fica 1 peça de cada
+tamanho, e o que está a caminho da loja não conta como sobra. Fora do sortimento, todo o
 estoque é excesso. A tela só **indica**; nada é movimentado.
 
 ### 2.7 Ações
@@ -141,6 +144,10 @@ estoque é excesso. A tela só **indica**; nada é movimentado.
 | `aplicar_crescimento` | true | Liga o crescimento na demanda da loja (editado em Colégios e Crescimento) |
 | `recolher_horizonte_dias` | 120 | Horizonte do excesso |
 | `pecas_por_atado` | 5 | Peças por atado no CD (1 = peça solta) |
+| `reserva_tamanho` | 1 | O recolhimento deixa ao menos isto de cada tamanho |
+| `altas_na_sobra` | 2 | A sobra guarda a venda da melhor destas últimas altas |
+| `lojas[loja].fechar_atado` | sim | O lote pode passar do limite de fardas para não abrir atado |
+| `mandar_tudo` | — | `{loja: [colégios]}`: vai todo o saldo do CD, até o que o recolhimento não traria de volta |
 | `lojas[loja].prazo_entrega_dias` | Natal 1 · Mossoró 2 | Dias entre separar no CD e estar na loja |
 | `exposicao_maxima` | 3 | Até quanto a arara expande por tamanho quando a gaveta não cobriu |
 | `lojas[loja].envio_alta` / `envio_baixa` | — | Dias da semana em que sai carga. O lote cobre até o envio seguinte (feriado não conta), com piso na cobertura da fase |

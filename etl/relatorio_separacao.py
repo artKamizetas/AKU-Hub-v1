@@ -252,3 +252,29 @@ def montar_mapa_html(mapa: pd.DataFrame, loja: str, data=None, imprimir_ao_abrir
         f"<title>Mapa de gavetas {html.escape(str(loja))}</title><style>{_ESTILO}</style></head>"
         f"<body>{''.join(partes)}{script}</body></html>"
     )
+
+
+def montar_contagem_html(linhas: list, local: str, data=None, imprimir_ao_abrir: bool = False) -> str:
+    """
+    Folha de contagem (A4) da Revisão de estoque. Contagem CEGA: não mostra o saldo do
+    Bling, para ninguém "achar" o número que já espera. `linhas` = `revisao.a_contar`.
+    """
+    data_texto = (pd.Timestamp.now() if data is None else pd.Timestamp(data)).strftime("%d/%m/%Y %H:%M")
+    e = lambda v: html.escape(str(v))
+    partes = [f'<section><header><h1>Contagem de estoque — {e(local)}</h1><div class="resumo">{data_texto}<br>'
+              f"<b>{len(linhas)}</b> produtos</div></header>"
+              '<p class="legenda">Conte <b>todas as peças boas do tamanho</b> no estoque, e escreva o total. Não achou '
+              "nenhuma: escreva 0. Peças já separadas, esperando o carro, ficam <b>fora</b> da conta.</p>"]
+    for colegio in dict.fromkeys(l["colegio"] for l in linhas):
+        partes.append(f"<h2>{e(colegio or 'Sem colégio')}</h2><table><thead><tr><th style=\"width:150px\">SKU</th>"
+                      '<th>Produto</th><th style="width:44px">Tam.</th><th style="width:170px">Por que contar</th>'
+                      '<th style="width:70px">Contado</th></tr></thead><tbody>')
+        for l in (x for x in linhas if x["colegio"] == colegio):
+            partes.append(f'<tr><td class="modelo">{e(l["sku"])}</td><td>{e(l["produto"])}</td>'
+                          f'<td><b>{e(l["tamanho"])}</b></td><td>{e(l["motivo"])}</td><td style="height:24px"></td></tr>')
+        partes.append("</tbody></table>")
+    partes.append('<div class="rodape"><div>Contado por</div><div>Data e hora</div></div></section>')
+    script = "<script>window.onload = function () { window.print(); };</script>" if imprimir_ao_abrir else ""
+    return ('<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">'
+            f"<title>Contagem {e(local)}</title><style>{_ESTILO}</style></head>"
+            f"<body>{''.join(partes)}{script}</body></html>")
