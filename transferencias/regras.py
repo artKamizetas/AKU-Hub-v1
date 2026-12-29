@@ -219,8 +219,14 @@ SO_GESTOR = (BAIXAR,)                 # dar por perdida: admin e supervisor
 def observacao(t: dict, quem: str) -> str:
     """Texto do lançamento no Bling: "Transferência T-0012: CD → Natal (Diogo)". `quem`: nome ou e-mail."""
     partes = str(quem or "").split("@")[0].replace(".", " ").split()
-    return (f"Transferência {codigo(t['numero'])}: {t['origem']} → {t['destino']}"
+    o_que = "Venda na loja errada, ajuste" if de_venda(t) else "Transferência"
+    return (f"{o_que} {codigo(t['numero'])}: {t['origem']} → {t['destino']}"
             + (f" ({partes[0].capitalize()})" if partes else ""))
+
+
+def de_venda(t: dict) -> bool:
+    """Ajuste nascido do Daily (venda na loja errada): o de divergência tem `vinculo_id`."""
+    return t.get("tipo") == AJUSTE and not t.get("vinculo_id")
 
 
 def proximo_passo(t: dict) -> str:

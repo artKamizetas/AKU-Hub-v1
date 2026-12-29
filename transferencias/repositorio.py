@@ -19,6 +19,9 @@ TAB_ITEM = "transferencia_item"
 TAB_PEND = "transferencia_pendencia"          # DDL 012
 _MSG_DDL = ("Transferências exigem a migração docs/sql/011_app_transferencia.sql — rode "
             "`python scripts/migrar.py aplicar`.")
+TAB_VENDA = "venda_ajuste_estoque"            # DDL 015
+_MSG_DDL_015 = ("Corrigir o estoque de vendas exige a migração docs/sql/015_app_venda_ajuste_estoque.sql — "
+                "rode `python scripts/migrar.py aplicar`.")
 _LOTE_IDS = 100
 
 
@@ -219,6 +222,41 @@ class RepositorioTransferencias(GatewayApp):
                 self._deletar(TAB, {"id": cab["id"]})
             raise
         return cab
+
+    # ---- venda registrada na loja errada (Daily) ----
+    def ajustes_de_venda(self, pedidos: list) -> dict:
+        """{id do pedido: transferência de ajuste} dos que já têm correção de estoque."""
+        try:
+            elos = self._selecionar_in(TAB_VENDA, "id_pedido_bling", [str(p) for p in pedidos])
+        except Exception as exc:
+            if _e_tabela_ausente(exc):
+                raise MigracaoPendente(_MSG_DDL_015) from exc
+            raise
+        por_id = {t["id"]: t for t in self.obter(sorted({e["transferencia_id"] for e in elos}))}
+        return {e["id_pedido_bling"]: por_id[e["transferencia_id"]] for e in elos
+                if e["transferencia_id"] in por_id}
+
+    def criar_ajuste_venda(self, certa: dict, registrada: dict, itens: list, pedidos: list,
+                           usuario: str) -> dict:
+        """
+        Ajuste SEPARADA (falta lançar): sai de `certa`, entra em `registrada`. O
+        unique do pedido é a trava contra corrigir duas vezes; falhou → nada fica.
+        """
+        cab = self.criar(certa, registrada, itens, usuario, regras.AJUSTE)
+        try:
+            self._inserir(TAB_VENDA, [{"id_pedido_bling": str(p), "transferencia_id": cab["id"],
+                                       "criado_por": usuario} for p in pedidos])
+            for de, para in ((regras.RASCUNHO, regras.EM_SEPARACAO), (regras.EM_SEPARACAO, regras.SEPARADA)):
+                if not self.transicionar(cab["id"], de, para, usuario):
+                    raise RuntimeError("Não foi possível preparar o ajuste.")
+        except Exception as exc:
+            self._deletar(TAB, {"id": cab["id"]})
+            if _e_violacao_unique(exc):
+                raise ItemJaExiste("O estoque de um destes pedidos já foi corrigido. Recarregue a página.") from exc
+            if _e_tabela_ausente(exc):
+                raise MigracaoPendente(_MSG_DDL_015) from exc
+            raise
+        return self.obter([cab["id"]])[0]
 
     # ---- lançamento no Bling (cada passo é compare-and-swap) ----
     def reclamar_perna(self, item_id: str, perna: str) -> bool:

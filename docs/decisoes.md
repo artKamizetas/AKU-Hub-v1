@@ -9,12 +9,35 @@ Records). Adicione no topo as mais recentes.
 
 ---
 
+## 2026-12 · Daily: corrigir no Bling o estoque da venda na loja errada
+Venda de Natal digitada em Mossoró baixa o depósito de Mossoró. Conferido no caso de 14/12:
+quase todo produto que Mossoró nunca vende ficou negativo exatamente no que foi vendido. O
+faturamento segue só na leitura do Daily, mas **o estoque é corrigido de verdade, conte ou não
+a venda para a meta**: é físico, e a Reposição de Loja decide em cima dele.
+
+- **É um AJUSTE das Transferências** (saída na loja certa, entrada na registrada), pelo mesmo
+  lançador: retomável, sem reenvio do que ficou em dúvida, observação própria no Bling.
+- **Um pedido só é corrigido uma vez:** unique em `app.venda_ajuste_estoque` (DDL 015).
+- **Mora numa aba do Daily ("Vendas a conferir", só admin), não no meio dos números.** A 1ª
+  versão punha aviso, botão, chave e duas tabelas dentro de Metas e confundia: o Daily é
+  leitura, isto é decisão. No acompanhamento fica UMA linha com "Resolver"; na aba, um caso
+  por vez: decidir → corrigir → resolvido. Transferências foi avaliada e perdeu: a decisão é
+  comercial e tiraria o gestor do Daily.
+- **A escolha é pedido a pedido:** o que for desmarcado continua a conferir. "Está certo" e
+  "Vendedor errado" podem ser desfeitos em Resolvidas.
+- **Um clique abre a conferência, outro lança.** Lançamento não se apaga, e parte pode já ter
+  sido corrigida à mão: produto que a loja não vende e não está negativo lá vem desmarcado.
+- **Não se troca a loja do pedido no Bling:** mexe em nota e parcelas e movimentaria o
+  estoque de novo. "Vendedor errado" não tem correção: a loja, e portanto o estoque, está certa.
+- Depois de corrigido, a decisão não pode mais ser desfeita no Daily (o estoque ficaria trocado).
+
 ## 2026-12 · Reposição com dois objetivos: cobrir dias ou encher gavetas
 O 1º lote de Natal não encheu as gavetas: a meta era 4 dias de venda e a gaveta só entrava como limite.
 **Decisão (Diogo):** escolher o objetivo por lote. É um motor só com duas metas, para os números não divergirem.
 Aumentar a cobertura não bastava: a 15 dias 18 de 54 gavetas passavam de 80%; enchendo, 25, com o CD como limite.
 Encher nunca tira a cobertura de outra loja nem passa do que a loja vende na alta. Espaço de SKU com saldo
 negativo fica guardado.
+
 
 ## 2026-12 · Daily: venda na loja errada, meta de hoje e situação por loja
 **O caso:** na tarde de 14/12/2026, 23 pedidos (R$ 9.103) de seis vendedoras de Natal

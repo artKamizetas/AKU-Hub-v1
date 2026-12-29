@@ -26,6 +26,8 @@ config.yaml                 # DEFAULTS estruturais (Categoria A: IDs, situaçõe
 auth.py                     # Login Google (OIDC nativo do Streamlit) + autorização por role
 auth_store.py               # Porta de app.usuario (allowlist de acesso); PURO exceto o cache
 ui_carga.py                 # Porta ÚNICA de carregamento das páginas (spinner + rodapé de frescor)
+ui_ajuste_venda.py          # Janelas que corrigem no Bling o estoque de venda na loja errada
+ui_vendas_conferir.py       # Daily, aba "Vendas a conferir": decidir → corrigir estoque → resolvido
 ui_recebimento.py           # Baixa do recebimento e Divergências da página Transferências
 ui_editor.py                # data_editor que grava cada célula na hora (Transferências)
 ui_seletor.py               # Seletor com contagem no rótulo sem perder a escolha
@@ -213,7 +215,7 @@ Meta comercial em **três níveis** (Prata < Ouro < Diamante) por **loja × mês
   REDE ("venda é venda"). Cor por loja fixa pela ordem do cadastro (`COR_LOJA`).
   Texto markdown com R$ usa `_brl_md` (dois cifrões na linha viram LaTeX).
 - **Venda registrada na loja errada** (`etl/loja_trocada.py`, puro): o admin confirma no
-  Daily e o pedido passa a ser lido na loja certa (`Loja Bling` guarda a do Bling, que não
+  Daily (aba "Vendas a conferir") e o pedido passa a ser lido na loja certa (`Loja Bling` guarda a do Bling, que não
   muda). Regra do gestor: por padrão **aparece mas NÃO conta** para a meta da loja nem do
   vendedor (`daily.loja_trocada.conta_na_meta`, chave na própria tela, vale para todos).
   Todo número comparado com meta filtra `~Fora da Meta` (`vendas_comp`,
@@ -570,6 +572,11 @@ Spec: `docs/requisitos/transferencias.md`. Nasce na Logística ("Gerar transfer�
   congelado (mudá-lo apaga a edição) e `tudo_salvo()` trava o avanço se a gravação falhou. O lançamento roda em
   `st.dialog`. `st.iframe` de impressão vai FORA da linha de botões. A loja confere pela folha
   (`relatorio_separacao.montar_conferencia_html`) e a digitação fica em `recebimento_rascunho` até confirmar.
+- **Venda na loja errada** (Daily; DDL 015): `ajuste_venda.py` (puro) + `repo.criar_ajuste_venda` geram um AJUSTE
+  sem `vinculo_id` (`regras.de_venda`): saída na loja CERTA, entrada na REGISTRADA, conte ou não para a meta. O
+  unique de `app.venda_ajuste_estoque` impede corrigir o pedido duas vezes. Toda decisão mora na aba "Vendas a
+  conferir" do Daily (admin); o acompanhamento só mostra uma linha de aviso — não devolva botões para dentro de Metas.
+  Mudar de aba por código: `ui_seletor.escolher` (só mexer no session_state não troca o widget).
 - Sem o DDL 011 a Logística funciona sem o botão e a página responde `MigracaoPendente`.
 - **Seletor cujo rótulo muda** (contagem, status) perde a escolha no Streamlit: use
   `ui_seletor.seletor_com_contagem` ou versione a `key` como na 6_Transferencias. O AppTest não pega.

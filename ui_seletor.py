@@ -5,6 +5,13 @@ import streamlit as st
 from ui_tabelas import num
 
 
+def escolher(chave: str, valor: str) -> None:
+    """Troca a escolha por código (um botão que leva a outra aba). Só mudar o
+    session_state não basta: o widget já desenhado devolveria a escolha antiga."""
+    st.session_state[chave] = valor
+    st.session_state[chave + "_vez"] = st.session_state.get(chave + "_vez", 0) + 1
+
+
 def seletor_com_contagem(rotulo: str, contagens: dict, chave: str, **kwargs) -> str:
     """`segmented_control` cujo rótulo leva a contagem ("Separar (182)").
 
@@ -19,7 +26,7 @@ def seletor_com_contagem(rotulo: str, contagens: dict, chave: str, **kwargs) -> 
     escolha = st.segmented_control(
         rotulo, opcoes, default=st.session_state[chave],
         key=f"{chave}_{st.session_state.get(chave + '_vez', 0)}_{'_'.join(map(str, contagens.values()))}",
-        format_func=lambda v: f"{v} ({num(contagens[v])})", **kwargs)
+        format_func=lambda v: v if contagens[v] is None else f"{v} ({num(contagens[v])})", **kwargs)
     if escolha is None:                      # desmarcou: refaz o widget com a escolha de antes
         st.session_state[chave + "_vez"] = st.session_state.get(chave + "_vez", 0) + 1
         st.rerun()

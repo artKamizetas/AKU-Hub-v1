@@ -11,6 +11,9 @@ admin aparece na loja certa, mas por padrão não conta em nada que se compare c
 meta (`vendas_comp`, `vendas_comp_rede`). O que descreve o movimento — colégios e
 análise livre — inclui.
 
+A conferência dessas vendas e a correção do estoque ficam na aba "Vendas a
+conferir" (ui_vendas_conferir.py, só admin); aqui só aparece o aviso.
+
 Regimes de filtro, deliberadamente separados (antes se misturavam sem aviso):
   · COMPETÊNCIA (topo) rege metas, o gráfico do mês, vendedores e colégios —
     permite reabrir meses fechados.
@@ -36,19 +39,20 @@ from plotly.subplots import make_subplots
 import pandas as pd
 from datetime import timedelta, date
 
-from etl.config_store import obter_repositorio_parametros
 from etl.daily import (
     fracao_do_dia, indicadores_pa, perfil_do_dia, processar_daily, sinais_de_janela,
 )
 from etl import logistica
 from etl import loja_trocada
 from etl import metas
-from etl.loader import carregar_config, fingerprint_config, versao_dados
+from etl.loader import fingerprint_config, versao_dados
 from auth import e_admin, identidade_atual, paginas_do_role
 from ui_carga import (
     MINUTOS_RELEITURA_ALTA, MINUTOS_RELEITURA_BAIXA,
     botao_atualizar, carregar_com_feedback, hora_local, rodape_frescor,
 )
+import ui_vendas_conferir
+from ui_seletor import seletor_com_contagem
 from ui_tabelas import (
     PLACAR, exibir, brl as _brl, num as _num,
     FILA, col_texto, col_colegio, col_numero, col_pecas, col_moeda, col_progresso,
@@ -184,14 +188,50 @@ for _i in range(24):
     _d = _cursor - pd.DateOffset(months=_i)
     opcoes_comp.append(metas.chave_competencia(_d.year, _d.month))
 
+@st.cache_data(show_spinner=False, max_entries=6)
+def _processar_daily(_dados, _config, competencia, fp_config, v_dados):
+    """Cacheado por competência: sem isso, trocar o mês — ou QUALQUER rerun de
+    widget da página — recalculava 5 s do zero, em silêncio. `fp_config` sem
+    underscore é o que carrega a versão do config para dentro da cache key;
+    `v_dados`, a versão da leitura do Supabase (sem ela as vendas do dia
+    ficavam congeladas na primeira carga do processo)."""
+    return processar_daily(_dados, _config, competencia=competencia)
+
+
+# =================================================================
+# ABAS (só admin): ler o mês × resolver venda lançada com erro. A 2ª encerra a
+# página aqui: não usa os filtros e nada abaixo precisa rodar.
+# =================================================================
+if e_admin():
+    with st.spinner("Processando as vendas…", show_time=True):
+        _det = _processar_daily(dados, config, st.session_state.get("daily_competencia", opcoes_comp[0]),
+                                fingerprint_config(config), versao_dados(dados))[0]
+    _vendas = _det[_det["id_situacao"].isin(config["daily"]["situacoes_venda"])]
+    _casos = ui_vendas_conferir.casos_abertos(_vendas, config)
+    _aba = seletor_com_contagem("Aba", {"Acompanhamento": None, ui_vendas_conferir.ABA: len(_casos)},
+                                "daily_aba", label_visibility="collapsed")
+    _na_aba = _aba == ui_vendas_conferir.ABA
+    # Regravar na aba impede o Streamlit de esquecer os filtros; regravar também na 1ª
+    # volta o faz DESENHAR o valor guardado (sem isso o botão mostra um e os dados, outro).
+    if _na_aba or st.session_state.pop("daily_voltou", False):
+        for _k in ("daily_competencia", "daily_lojas", "daily_colegio", "daily_periodo"):
+            if _k in st.session_state:
+                st.session_state[_k] = st.session_state[_k]
+    if _na_aba:
+        st.session_state["daily_voltou"] = True
+        ui_vendas_conferir.aba(_vendas, dados, config)
+        st.stop()
+    ui_vendas_conferir.aviso(_casos)
+
 with st.container(border=True, horizontal=True, vertical_alignment="center", gap="medium"):
     competencia = st.selectbox(
         "Competência (metas)", opcoes_comp, index=0, key="daily_competencia",
         format_func=lambda c: f"Metas de {MESES_NOME[int(c[5:7])]}/{c[:4]}",
         label_visibility="collapsed", width=260,
     )
+    st.session_state.setdefault("daily_lojas", list(nomes_lojas))
     lojas_selecionadas = st.pills(
-        "Lojas", nomes_lojas, selection_mode="multi", default=nomes_lojas,
+        "Lojas", nomes_lojas, selection_mode="multi",
         key="daily_lojas", label_visibility="collapsed", width="content",
     )
     colegio_selecionado = st.selectbox(
@@ -209,16 +249,6 @@ if not lojas_selecionadas:
 # =================================================================
 ano_c, mes_c = int(competencia[:4]), int(competencia[5:7])
 rotulo_comp = f"{MESES_NOME[mes_c]}/{ano_c}"
-
-
-@st.cache_data(show_spinner=False, max_entries=6)
-def _processar_daily(_dados, _config, competencia, fp_config, v_dados):
-    """Cacheado por competência: sem isso, trocar o mês — ou QUALQUER rerun de
-    widget da página — recalculava 5 s do zero, em silêncio. `fp_config` sem
-    underscore é o que carrega a versão do config para dentro da cache key;
-    `v_dados`, a versão da leitura do Supabase (sem ela as vendas do dia
-    ficavam congeladas na primeira carga do processo)."""
-    return processar_daily(_dados, _config, competencia=competencia)
 
 
 with st.spinner(f"Recalculando metas de {rotulo_comp}…", show_time=True):
@@ -618,119 +648,19 @@ def _situacao_por_loja():
             st.markdown("  \n".join(_l))
 
 
-def _gravar_loja_trocada(fn):
-    """Aplica `fn` ao bloco daily.loja_trocada no banco e recarrega a tela."""
-    try:
-        obter_repositorio_parametros().atualizar_chave(
-            "daily", "loja_trocada", fn, usuario=identidade_atual()[1])
-    except Exception as e:
-        st.error(f"Não foi possível salvar: {e}", icon=":material/error:")
-        return
-    carregar_config.clear()
-    st.rerun()
-
-
-def _bloco_loja_trocada():
-    """Vendas registradas na loja (ou com o vendedor) errada: o aviso, a conferência e a regra.
-    Só o admin confere e muda a regra; os demais veem o que ficou fora."""
-    conta = loja_trocada.conta_na_meta(config)
+def _vendas_corrigidas():
+    """O que ficou de fora da meta por erro de lançamento. Decidir e corrigir é na aba própria."""
     trocadas = vendas_comp_todas[vendas_comp_todas["Loja Trocada"]]
     if len(trocadas):
-        st.info(f"**{_brl_md(trocadas['Valor'].sum())}** em {trocadas['ID_pedido'].nunique()} pedidos "
-                "foram registrados na loja errada. "
-                + ("Estão somados na loja certa e **contam** para a meta." if conta else
-                   "Aparecem aqui, mas **não contam** para a meta da loja nem dos vendedores."),
-                icon=":material/swap_horiz:")
+        st.caption(f":material/swap_horiz: **{_brl_md(trocadas['Valor'].sum())}** em "
+                   f"{trocadas['ID_pedido'].nunique()} pedidos foram registrados na loja errada: "
+                   + ("somados na loja certa, **contam** para a meta." if loja_trocada.conta_na_meta(config) else
+                      "aparecem no Daily, mas **não contam** para a meta da loja nem dos vendedores."))
     sem_dono = vendas_comp_todas[vendas_comp_todas["Vendedor Errado"]]
     if len(sem_dono):
         st.caption(f":material/person_off: **{_brl_md(sem_dono['Valor'].sum())}** em "
                    f"{sem_dono['ID_pedido'].nunique()} pedidos saíram com o vendedor errado: contam "
                    "para a loja, mas para nenhum vendedor.")
-    if not e_admin():
-        return
-    susp = loja_trocada.suspeitas(vendas_rede_todas, config, competencia)
-    susp = susp[susp["Registrada em"].isin(lojas_selecionadas)
-                | susp["Loja do vendedor"].isin(lojas_selecionadas)].reset_index(drop=True)
-    confirmadas = pd.concat([trocadas, sem_dono])
-    if not len(susp) and not len(confirmadas):
-        return
-    provaveis = susp[susp["Leitura"] == loja_trocada.LEITURA_ERRO]
-    if len(provaveis):
-        g = provaveis.iloc[0]
-        st.warning(
-            f"**{int(provaveis['Pedidos'].sum())}** pedidos ({_brl_md(provaveis['Valor'].sum())}) parecem "
-            f"registrados na loja errada — {g['Data']:%d/%m}: vendedores de {g['Loja do vendedor']} em "
-            f"{g['Registrada em']}. Enquanto não forem conferidos, contam como estão no Bling.",
-            icon=":material/warning:")
-
-    with st.expander("Vendas com loja ou vendedor errado"
-                     + (f" — {len(susp)} para conferir" if len(susp) else ""),
-                     icon=":material/swap_horiz:"):
-        novo = st.toggle(
-            "Contar na meta as vendas de loja errada", value=conta, key=f"lt_conta_{conta}",
-            help="Desligado: a venda aparece no painel, mas não conta para a meta da loja nem do "
-                 "vendedor. Ligado: conta na loja certa e para quem vendeu. Vale para todos os "
-                 "usuários e todos os meses.")
-        if novo != conta:
-            _gravar_loja_trocada(lambda b: loja_trocada.definir_conta_na_meta(b, novo))
-
-        if len(susp):
-            st.markdown("**Para conferir** — selecione as linhas e diga o que foi")
-            ev = exibir(
-                susp.drop(columns=["IDs", "IDs Vendedor"]), PLACAR,
-                {"Data": col_data("Data"), "Vendedores": col_texto("Vendedores", largura="large"),
-                 "Pedidos": col_pecas("Pedidos"), "Valor": col_moeda("Valor")},
-                on_select="rerun", selection_mode="multi-row",
-                key=f"lt_susp_{competencia}_{'_'.join(lojas_selecionadas)}_{len(susp)}")
-            grupos = susp.iloc[[i for i in ev.selection.rows if i < len(susp)]].to_dict("records")
-            if grupos:
-                _ids = {i for g in grupos for i in g["IDs"]}
-                exibir(vendas_rede_todas[vendas_rede_todas["ID_pedido"].astype(str).isin(_ids)]
-                       .sort_values("Hora Venda")[["Pedido", "Data", "Hora Venda", "Vendedor", "Colegio",
-                                                   "Loja Bling", "Valor"]],
-                       FILA, {"Pedido": col_texto("Pedido"), "Data": col_data("Data"),
-                              "Hora Venda": st.column_config.DatetimeColumn("Hora", format="HH:mm"),
-                              "Vendedor": col_texto("Vendedor"), "Colegio": col_colegio(),
-                              "Loja Bling": col_texto("No Bling"), "Valor": col_moeda("Valor")})
-            with st.container(horizontal=True):
-                _decisao = None
-                if st.button("Loja errada", icon=":material/swap_horiz:", disabled=not grupos,
-                             help="A venda é da loja do vendedor. Conta ou não na meta conforme a "
-                                  "chave acima."):
-                    _decisao = loja_trocada.LOJA_ERRADA
-                if st.button("Vendedor errado", icon=":material/person_off:", disabled=not grupos,
-                             help="A loja está certa e o nome não. Continua contando para a loja e "
-                                  "sai da meta desse vendedor."):
-                    _decisao = loja_trocada.VENDEDOR_ERRADO
-                if st.button("Está certo", icon=":material/check:", disabled=not grupos,
-                             help="Loja e vendedor corretos: só some desta lista."):
-                    _decisao = loja_trocada.ESTA_CERTO
-            if _decisao:
-                _quando = metas.agora_na_loja().isoformat(timespec="seconds")
-                _quem = identidade_atual()[1]
-                _gravar_loja_trocada(
-                    lambda b: loja_trocada.registrar(b, grupos, _decisao, _quem, _quando))
-        if len(confirmadas):
-            st.markdown("**Confirmadas** — selecione para desfazer")
-            _dec = loja_trocada.decisoes(config)
-            _t = confirmadas.sort_values(["Data", "Hora Venda"]).reset_index(drop=True)
-            _t["Por"] = [(_dec.get(str(i)) or {}).get("por", "") for i in _t["ID_pedido"]]
-            _t["Em"] = pd.to_datetime([(_dec.get(str(i)) or {}).get("em") for i in _t["ID_pedido"]])
-            _t["Erro"] = _t["Vendedor Errado"].map({True: "Vendedor", False: "Loja"})
-            ev = exibir(_t[["Pedido", "Erro", "Data", "Vendedor Bling", "Loja Bling", "LojaConfig", "Valor", "Por", "Em"]],
-                        FILA, {"Pedido": col_texto("Pedido"), "Data": col_data("Data"),
-                               "Vendedor Bling": col_texto("Vendedor no Bling"),
-                               "Erro": col_texto("O que estava errado"),
-                               "Loja Bling": col_texto("Loja no Bling"),
-                               "LojaConfig": col_texto("Loja certa"), "Valor": col_moeda("Valor"),
-                               "Por": col_texto("Conferido por"), "Em": col_data("Em")},
-                        on_select="rerun", selection_mode="multi-row",
-                        key=f"lt_conf_{competencia}_{'_'.join(lojas_selecionadas)}_{len(_t)}")
-            _desf = _t.iloc[[i for i in ev.selection.rows if i < len(_t)]]["ID_pedido"].tolist()
-            if st.button("Desfazer", icon=":material/undo:", disabled=not _desf):
-                _gravar_loja_trocada(lambda b: loja_trocada.desfazer(b, _desf))
-        st.caption("Muda só o Daily: no Bling o pedido, a nota e o estoque seguem na loja em que "
-                   "foram registrados.")
 
 
 # =================================================================
@@ -807,7 +737,7 @@ with st.container(border=True):
 
     if len(lojas_selecionadas) > 1:
         _situacao_por_loja()
-    _bloco_loja_trocada()
+    _vendas_corrigidas()
 
     def _bullet(fig, rotulo, valor, metas_d, indice, total, formato="brl", projecao=None):
         """Uma linha de bullet chart: faixas ordinais no fundo, barra do realizado,

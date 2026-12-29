@@ -209,7 +209,8 @@ def _imprimir(area, tipo: str = "secondary") -> None:
 
 def _cancelar() -> None:
     with st.popover("Cancelar", icon=":material/cancel:"):
-        st.markdown("A divergência volta para a fila de decisão." if de_divergencia else
+        st.markdown("Os pedidos voltam a esperar a correção de estoque no Daily." if regras.de_venda(t) else
+                    "A divergência volta para a fila de decisão." if de_divergencia else
                     "As peças deixam de estar reservadas e voltam para a sugestão da Logística.")
         if st.button(f"Confirmar: cancelar {cod}", type="primary"):
             _mudar(regras.CANCELADA, f"{cod} cancelada.")
