@@ -18,6 +18,8 @@ Sem streamlit/pandas — só dicts.
 
 import math
 
+DIAS_SEMANA = ("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom")
+
 # Campos editáveis por colégio → conversor do valor gravado.
 CAMPOS_COLEGIO = {
     "taxa_crescimento": float,
@@ -140,10 +142,13 @@ def _inteiro_ou_none(valor, minimo: int = 0):
 
 def aplicar_edicao_lojas(linhas: list) -> dict:
     """
-    Tabela "Lojas" → `reposicao.lojas` = {loja: {prazo_entrega_dias, gavetas}}.
+    Tabela "Lojas" → `reposicao.lojas` = {loja: {prazo_entrega_dias, gavetas,
+    capacidade_pecas, capacidade_tenis, envio_alta, envio_baixa, lote_minimo}}.
 
     `gavetas` VAZIO não é zero: a chave fica de fora e a loja segue SEM teto de
-    espaço (zero gavetas é uma decisão — a loja só tem a arara). Prazo vazio
+    espaço (zero gavetas é uma decisão — a loja só tem a arara). O mesmo vale
+    para `capacidade_pecas` (fardamento, na loja que não usa gavetas) e
+    `capacidade_tenis` (pares). Prazo vazio
     vira 0. O bloco é substituído inteiro no merge, então toda loja da tabela
     sai daqui.
     """
@@ -156,6 +161,18 @@ def aplicar_edicao_lojas(linhas: list) -> dict:
         gavetas = _inteiro_ou_none(linha.get("gavetas"))
         if gavetas is not None:
             entrada["gavetas"] = gavetas
+        for campo in ("capacidade_pecas", "capacidade_tenis"):
+            capacidade = _inteiro_ou_none(linha.get(campo))
+            if capacidade is not None:
+                entrada[campo] = capacidade
+        for campo in ("envio_alta", "envio_baixa"):       # dias da semana, na ordem do calendário
+            marcados = linha.get(campo)               # lista, ou None/NaN quando vazio
+            dias = [d for d in DIAS_SEMANA if d in (list(marcados) if hasattr(marcados, "__iter__") else ())]
+            if dias:
+                entrada[campo] = dias
+        minimo = _inteiro_ou_none(linha.get("lote_minimo"))
+        if minimo:
+            entrada["lote_minimo"] = minimo
         novo[loja] = entrada
     return novo
 

@@ -660,3 +660,146 @@ def test_cobertura_do_lote_troca_so_nesta_conta(dados_reposicao, config_reposica
     dia = pd.Timestamp(year=hoje.year, month=1, day=5)
     dez = logistica.processar_logistica(dados_reposicao, config_reposicao, data_hoje=dia, cobertura_dias=10)
     assert set(dez["JanelaDias"]) == {11, 12} and config_reposicao["reposicao"]["cobertura_dias_alta"] == 3
+
+
+# =================================================================
+# CAPACIDADE DA LOJA EM PEÇAS — a loja sem gavetas
+# =================================================================
+def _item(tera=0, sai=0, extra=99, cd=100, venda=50):
+    return {"tera": tera, "sai": sai, "extra": extra, "cd": cd, "venda": venda}
+
+
+def test_encher_loja_iguala_os_dias_e_respeita_o_espaco():
+    assert r.encher_loja({"P": _item(venda=30), "M": _item(venda=60)}, 30) == {"P": 10, "M": 20}
+    assert r.encher_loja({"P": _item(tera=10), "M": _item()}, 4) == {"P": 0, "M": 4}
+    assert r.encher_loja({"P": _item()}, -5) == {"P": 0}
+
+
+def test_encher_loja_nao_passa_do_cd_nem_da_venda():
+    assert r.encher_loja({"P": _item(extra=3), "M": _item(venda=7.2), "G": _item(venda=0)}, 90) == {
+        "P": 3, "M": 8, "G": 0}
+
+
+def test_encher_loja_fecha_atado():
+    # 3 já saem pela cobertura: +2 fecha o atado, e daí de 5 em 5
+    mais = r.encher_loja({"P": _item(tera=3, sai=3)}, 14, 5)
+    assert mais == {"P": 12}
+    assert r.encher_loja({"P": _item(tera=3, sai=3, cd=24, extra=21)}, 1, 5) == {"P": 1}     # 3 + 1 = o atado de 4
+
+
+def _com_capacidade(config, pecas):
+    config["reposicao"] = {**config["reposicao"], "lojas": {
+        "Natal": {"prazo_entrega_dias": 1}, "Mossoró": {"prazo_entrega_dias": 2, "capacidade_pecas": pecas}}}
+    return config
+
+
+def _fila_cap(dados, config, hoje, pecas, **k):
+    df = logistica.processar_logistica(
+        dados, _com_capacidade(config, pecas), data_hoje=pd.Timestamp(year=hoje.year, month=1, day=5), **k)
+    return df, logistica.lotacao(df, r.parametros(config), "Mossoró")
+
+
+def test_capacidade_so_vale_sem_gavetas():
+    p = r.parametros({"reposicao": {"lojas": {"A": {"capacidade_pecas": 9}, "B": {"capacidade_pecas": 9, "gavetas": 0}}}})
+    assert (r.capacidade_da_loja(p, "A"), r.capacidade_da_loja(p, "B"), r.capacidade_da_loja(p, "C")) == (9, None, None)
+
+
+def test_cobertura_nao_passa_da_capacidade_e_avisa(dados_reposicao, config_reposicao, hoje):
+    livre, _ = _fila_cap(dados_reposicao, config_reposicao, hoje, 10_000)
+    pede = int(livre.loc[livre["Loja"] == "Mossoró", "Separar"].sum())
+    curto, lot = _fila_cap(dados_reposicao, config_reposicao, hoje, pede - 4)
+    assert lot["depois"] == pede - 4 and lot["nao_coube"] == 4
+    m = curto[curto["Loja"] == "Mossoró"]
+    assert m["Falta"].sum() == 0 and m["LimitadoPorEspaco"].any()      # falta de espaço não é falta no CD
+    natal = [d[d["Loja"] == "Natal"].set_index("SKU")["Separar"].to_dict() for d in (livre, curto)]
+    assert natal[0] == natal[1]
+
+
+@pytest.mark.parametrize("atado", [1, 5])
+def test_encher_a_loja_para_na_capacidade(dados_reposicao, config_reposicao, hoje, atado):
+    config_reposicao["reposicao"]["pecas_por_atado"] = atado
+    normal, antes = _fila_cap(dados_reposicao, config_reposicao, hoje, 40)
+    cheio, lot = _fila_cap(dados_reposicao, config_reposicao, hoje, 40, encher=("Mossoró",))
+    assert antes["depois"] < lot["depois"] <= 40 and lot["depois"] > 40 - atado
+    assert (cheio.groupby("SKU")["Separar"].sum() <= cheio.groupby("SKU")["EstoqueCentral"].first()).all()
+    n = [d[d["Loja"] == "Natal"].set_index("SKU")["Separar"].to_dict() for d in (normal, cheio)]
+    assert n[0] == n[1]
+    outra, lot_outra = _fila_cap(dados_reposicao, config_reposicao, hoje, 40, encher=("Natal",))
+    assert lot_outra["depois"] == antes["depois"]
+
+
+def test_recolhimento_so_libera_espaco_quando_o_carro_sai(dados_reposicao, config_reposicao, hoje):
+    dados_reposicao = _com_estoque(dados_reposicao, {(REP_OUT_P, REP_DEP_MOSSORO): 30})      # colégio que Mossoró não atende
+    chave = {(REP_OUT_P, REP_DEP_MOSSORO): 30}
+    fila = lambda mov: _fila_cap(dados_reposicao, config_reposicao, hoje, 40, encher=("Mossoró",), movimentos=mov)[1]
+    parado, saiu = fila((chave, {}, chave)), fila((chave, {}, {}))
+    assert fila(None)["recolher"] == 30
+    assert parado["recolher"] == saiu["recolher"] == 0                # não é sugerido duas vezes
+    assert (parado["hoje"], parado["a_sair"], parado["depois"]) == (30, 30, 40)
+    assert (saiu["hoje"], saiu["a_sair"], saiu["depois"]) == (0, 0, 40)
+
+
+# =================================================================
+# CALENDÁRIO DE ENVIOS
+# =================================================================
+def _calendario(**loja):
+    return r.parametros({"reposicao": {"cobertura_dias_alta": 3, "cobertura_dias_baixa": 15,
+                                       "lojas": {"L": {"prazo_entrega_dias": 2, **loja}}}})
+
+
+def test_cobertura_vai_ate_o_envio_seguinte_e_nunca_abaixo_da_fase():
+    p = _calendario(envio_alta=["Ter", "Sex"])
+    dias = {d: r.cobertura_do_lote(p, "alta", "L", d) for d in ("2026-12-29", "2027-01-01", "2026-12-30")}
+    assert dias == {"2026-12-29": 3,       # terça → sexta
+                    "2027-01-01": 4,       # sexta → terça
+                    "2026-12-30": 6}       # quarta: o lote sai sexta e cobre até terça
+    assert r.cobertura_do_lote(_calendario(envio_alta=list(r.DIAS_SEMANA[:6])), "alta", "L", "2026-12-29") == 3
+    assert r.cobertura_do_lote(p, "baixa", "L", "2026-12-29") == 15              # sem calendário na baixa
+    assert r.cobertura_do_lote(_calendario(envio_alta=["Seg"]), "alta", "L", "2026-12-28") == 7
+    ano_novo = lambda d: (d.month, d.day) != (1, 1)
+    assert r.cobertura_do_lote(p, "alta", "L", "2026-12-29", ano_novo) == 7      # sexta é feriado: cobre até terça
+    assert (r.lote_minimo(p, "L"), r.lote_minimo(_calendario(lote_minimo=100), "L")) == (0, 100)
+
+
+def test_cobertura_por_loja_muda_so_a_janela_dela(dados_reposicao, config_reposicao, hoje):
+    dia = pd.Timestamp(year=hoje.year, month=1, day=5)
+    a = logistica.processar_logistica(dados_reposicao, config_reposicao, data_hoje=dia, cobertura_dias={"Natal": 4})
+    b = logistica.processar_logistica(dados_reposicao, config_reposicao, data_hoje=dia, cobertura_dias={"Natal": 9})
+    janela = lambda d: d.groupby("Loja")["JanelaDias"].first().to_dict()
+    assert janela(b)["Natal"] - janela(a)["Natal"] == 5 and janela(a)["Mossoró"] == janela(b)["Mossoró"]
+
+
+# =================================================================
+# FARDAMENTO × TÊNIS × MIUDEZA
+# =================================================================
+def test_tipo_do_produto():
+    assert r.tipo_do_produto("SES", "", "Tenis do SESI") == r.FARDAMENTO
+    assert r.tipo_do_produto("", "Camiseta", "x") == r.FARDAMENTO
+    assert r.tipo_do_produto("", "", "TÊNIS Kidy 23") == r.tipo_do_produto("", "", "Tenis Pampili") == r.TENIS
+    assert r.tipo_do_produto("", "", "Meia Lupo") == r.MIUDEZA
+
+
+def _com_revenda(dados, nome):
+    """OUT-P vira revenda: sem colégio nem super categoria, como o espelho manda (NaN)."""
+    det, prod = dados["detalhes"].copy(), dados["produtos"].copy()
+    det.loc[det["ID_produto"] == REP_OUT_P, ["Marca_sku", "Super_categoria"]] = float("nan")
+    prod.loc[prod["ID"] == REP_OUT_P, "Descricao"] = nome
+    return _com_estoque({**dados, "detalhes": det, "produtos": prod}, {(REP_OUT_P, REP_DEP_MOSSORO): 30})
+
+
+@pytest.mark.parametrize("nome,tipo", [("Meia Lupo", r.MIUDEZA), ("Tênis Kidy", r.TENIS)])
+def test_revenda_nao_ocupa_o_espaco_da_farda_nem_e_recolhida(dados_reposicao, config_reposicao, hoje, nome, tipo):
+    vazia, _ = _fila_cap(dados_reposicao, config_reposicao, hoje, 40, encher=("Mossoró",))
+    df, lot = _fila_cap(_com_revenda(dados_reposicao, nome), config_reposicao, hoje, 40, encher=("Mossoró",))
+    linha = _linha(df, "Mossoró", vazia.loc[vazia["ID_produto"] == REP_OUT_P, "SKU"].iloc[0])
+    assert (linha["Tipo"], linha["Colegio"], linha["Excesso"]) == (tipo, "", 0)
+    assert lot["hoje"] == 0 and lot["depois"] == 40
+    assert "nan" not in set(df["Colegio"])
+
+
+def test_tenis_tem_limite_proprio(dados_reposicao, config_reposicao, hoje):
+    p = r.parametros({"reposicao": {"lojas": {"Mossoró": {"capacidade_tenis": 100}}}})
+    assert (r.capacidade_de_tenis(p, "Mossoró"), r.capacidade_de_tenis(p, "Natal")) == (100, None)
+    df, _ = _fila_cap(_com_revenda(dados_reposicao, "Tênis Kidy"), config_reposicao, hoje, 40)
+    lot = logistica.lotacao(df, p, "Mossoró", r.TENIS)
+    assert (lot["hoje"], lot["capacidade"], lot["recolher"]) == (30, 100, 0)

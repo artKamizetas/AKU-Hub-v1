@@ -971,6 +971,8 @@ def _bloco_espaco_da_loja(config, params, dados):
             "loja": nome,
             "prazo_entrega_dias": (params["lojas"].get(nome) or {}).get("prazo_entrega_dias"),
             "gavetas": (params["lojas"].get(nome) or {}).get("gavetas"),
+            "capacidade_pecas": (params["lojas"].get(nome) or {}).get("capacidade_pecas"),
+            "capacidade_tenis": (params["lojas"].get(nome) or {}).get("capacidade_tenis"),
         }
         for nome in nomes_lojas
     ])
@@ -986,7 +988,7 @@ def _bloco_espaco_da_loja(config, params, dados):
          "arara": so_arara.get(s)}
         for s in super_categorias
     ])
-    for df, colunas in ((df_lojas, ("prazo_entrega_dias", "gavetas")), (df_capacidade, ("pecas", "arara"))):
+    for df, colunas in ((df_lojas, ("prazo_entrega_dias", "gavetas", "capacidade_pecas", "capacidade_tenis")), (df_capacidade, ("pecas", "arara"))):
         for coluna in colunas:
             df[coluna] = pd.to_numeric(df[coluna], errors="coerce").astype("Int64")
 
@@ -997,7 +999,9 @@ def _bloco_espaco_da_loja(config, params, dados):
                 "As gavetas guardam o que não cabe na arara. Cada modelo ocupa uma vaga — a "
                 "gaveta inteira ou meia gaveta, conforme o tipo de peça — e as vagas vão para os "
                 "modelos que mais vendem na alta (o mapa é revisado na Logística). Peça volumosa "
-                "pode ficar **só na arara**, com limite próprio. **Gavetas vazio** = loja sem limite de espaço."
+                "pode ficar **só na arara**, com limite próprio. Loja que **não usa gavetas**: deixe Gavetas "
+                "vazio e informe quantas peças de fardamento cabem nela inteira. Tênis tem espaço próprio; "
+                "meia, cueca e papelaria não contam. Vazio = sem limite."
             )
             c1, c2 = st.columns(2)
             with c1:
@@ -1006,12 +1010,18 @@ def _bloco_espaco_da_loja(config, params, dados):
                     column_config={
                         "loja": col_texto("Loja"),
                         "prazo_entrega_dias": st.column_config.NumberColumn(
-                            "Prazo de entrega (dias)", min_value=0, step=1,
+                            "Entrega (dias)", width="small", min_value=0, step=1,
                             help="Dias entre separar no CD e a mercadoria estar na loja. "
                                  "Soma na cobertura."),
                         "gavetas": st.column_config.NumberColumn(
-                            "Gavetas", min_value=0, step=1,
+                            "Gavetas", width="small", min_value=0, step=1,
                             help="Quantas gavetas de fundo a loja tem. Zero = só a arara."),
+                        "capacidade_pecas": st.column_config.NumberColumn(
+                            "Fardas", width="small", min_value=1, step=1,
+                            help="Peças de fardamento que cabem na loja: arara, nichos e fundo. Só vale para "
+                                 "loja sem gavetas."),
+                        "capacidade_tenis": st.column_config.NumberColumn(
+                            "Tênis", width="small", min_value=1, step=1, help="Pares de tênis que cabem na loja."),
                     },
                     disabled=["loja"],
                     **padrao_tabela(EDITOR, len(df_lojas)),
@@ -1051,12 +1061,43 @@ def _bloco_espaco_da_loja(config, params, dados):
 
     if salvar:
         rep = config.setdefault("reposicao", {})
-        rep["lojas"] = config_edicao.aplicar_edicao_lojas(_registros(lojas_editado))
+        rep["lojas"] = config_edicao.aplicar_edicao_lojas(
+            [{**{c: (params["lojas"].get(l["loja"]) or {}).get(c) for c in ("envio_alta", "envio_baixa", "lote_minimo")},
+              **l} for l in _registros(lojas_editado)])
         rep["capacidade_gaveta"] = config_edicao.aplicar_edicao_capacidade(
             _registros(capacidade_editada), cap_padrao)
         rep["so_arara"] = config_edicao.aplicar_edicao_so_arara(_registros(capacidade_editada))
         rep["meia_gaveta"] = config_edicao.aplicar_edicao_meia_gaveta(_registros(capacidade_editada))
         _fechar_reposicao(config, "Prazo e espaço salvos. A Logística recalcula na próxima abertura.")
+
+
+def _bloco_calendario(config, params):
+    """Dias de envio e lote mínimo por loja: é o que define os dias de cobertura de cada lote."""
+    nomes_lojas = [l["nome"] for l in config["depositos"]["lojas"]]
+    atual = {n: params["lojas"].get(n) or {} for n in nomes_lojas}
+    df = pd.DataFrame([{"loja": n, "envio_alta": atual[n].get("envio_alta") or [],
+                        "envio_baixa": atual[n].get("envio_baixa") or [],
+                        "lote_minimo": atual[n].get("lote_minimo")} for n in nomes_lojas])
+    df["lote_minimo"] = pd.to_numeric(df["lote_minimo"], errors="coerce").astype("Int64")
+    dias = list(config_edicao.DIAS_SEMANA)
+    with st.container(border=True), st.form("form_reposicao_calendario", border=False):
+        st.markdown("**Calendário de envios**")
+        st.caption("Cada lote cobre até o envio seguinte chegar, sem ficar abaixo da cobertura da fase. O lote mínimo "
+                   "é um aviso na Logística, não um bloqueio. Sem dias marcados, vale só a cobertura da fase.")
+        editado = st.data_editor(
+            df, column_config={
+                "loja": col_texto("Loja"),
+                "envio_alta": st.column_config.MultiselectColumn("Envios na alta", options=dias, width="large"),
+                "envio_baixa": st.column_config.MultiselectColumn("Envios na baixa", options=dias, width="large"),
+                "lote_minimo": st.column_config.NumberColumn(
+                    "Lote mínimo (pçs)", min_value=1, step=1, help="Vazio = qualquer quantidade."),
+            }, disabled=["loja"], **padrao_tabela(EDITOR, len(df)), key="editor_reposicao_calendario")
+        salvar = st.form_submit_button("Salvar calendário", icon=":material/save:", type="primary")
+    if salvar:
+        # Junta com prazo e espaço da mesma loja: os dois blocos gravam `reposicao.lojas` inteiro
+        config.setdefault("reposicao", {})["lojas"] = config_edicao.aplicar_edicao_lojas(
+            [{**atual[l["loja"]], **l} for l in _registros(editado)])
+        _fechar_reposicao(config, "Calendário salvo. A Logística recalcula na próxima abertura.")
 
 
 def _bloco_sortimento(config, params, dados):
@@ -1151,6 +1192,7 @@ def _secao_reposicao():
         "o que a loja pode devolver."
     )
 
+    _bloco_calendario(config, params)
     _bloco_alvo_da_loja(config, params)
     _bloco_espaco_da_loja(config, params, dados)
     _bloco_sortimento(config, params, dados)
@@ -2246,6 +2288,9 @@ def _secao_usuarios():
         p_ = paginas_do_role(role_)
         return "Todas as páginas" if p_ is None else (", ".join(p_) or "Nenhuma")
 
+    _locais = ["", "CD"] + [l["nome"] for l in carregar_config()["depositos"]["lojas"]]
+    _tem_local = any("local" in u for u in _usuarios)          # DDL 014 aplicado
+
     # --- Adicionar (única porta de entrada) ---
     with st.form("form_novo_usuario"):
         st.markdown("#### :material/person_add: Adicionar usuário")
@@ -2254,12 +2299,14 @@ def _secao_usuarios():
         _novo_nome = c2.text_input("Nome", placeholder="Como aparece na sidebar")
         _novo_role = c3.selectbox("Perfil", options=list(ROLES_VALIDOS),
                                   index=list(ROLES_VALIDOS).index("vendedor"))
+        _novo_local = st.selectbox("Local", _locais, format_func=lambda l: l or "Todos", disabled=not _tem_local,
+                                   help="Onde a pessoa trabalha. Em Transferências, ela só vê e recebe o que é de lá.")
         st.caption(f"Perfil **{_novo_role}** vê: {_paginas_legivel(_novo_role)}")
         _add = st.form_submit_button("Adicionar", type="primary")
 
     if _add:
         try:
-            _repo_usr.criar(_novo_email, _novo_nome, _novo_role, usuario=usuario)
+            _repo_usr.criar(_novo_email, _novo_nome, _novo_role, usuario=usuario, local=_novo_local)
             invalidar_cache_usuarios()
             st.success(f"{normalizar_email(_novo_email)} liberado como {_novo_role}. "
                        "Peça para entrar com essa mesma conta Google.",
@@ -2277,6 +2324,7 @@ def _secao_usuarios():
             "nome": u.get("nome", "") or "",
             "role": u.get("role", ""),
             "ativo": bool(u.get("ativo")),
+            **({"local": u.get("local") or "Todos"} if _tem_local else {}),
             "ve": _paginas_legivel(u.get("role")),
             "ultimo_acesso": pd.to_datetime(u.get("ultimo_acesso"), errors="coerce"),
         } for u in _usuarios])
@@ -2294,6 +2342,9 @@ def _secao_usuarios():
                         "Perfil", options=list(ROLES_VALIDOS), required=True),
                     "ativo": st.column_config.CheckboxColumn(
                         "Ativo", help="Desmarcado = não consegue entrar, mas o perfil fica salvo."),
+                    "local": st.column_config.SelectboxColumn(
+                        "Local", options=["Todos"] + _locais[1:], required=True,
+                        help="Em Transferências, a pessoa só vê e recebe o que é do local dela."),
                     "ve": st.column_config.TextColumn(
                         "Vê hoje", disabled=True,
                         help="Páginas do perfil SALVO. Atualiza ao salvar."),
@@ -2315,9 +2366,9 @@ def _secao_usuarios():
             else:
                 _antes = {u["email"]: u for u in _df_usr.to_dict("records")}
                 _diff = [l for l in _novas
-                         if (l["nome"], l["role"], l["ativo"]) !=
-                            (_antes[l["email"]]["nome"], _antes[l["email"]]["role"],
-                             _antes[l["email"]]["ativo"])]
+                         if any(l.get(c) != _antes[l["email"]].get(c) for c in ("nome", "role", "ativo", "local"))]
+                _diff = [{**l, "local": "" if l["local"] == "Todos" else l["local"]} if "local" in l else l
+                         for l in _diff]
                 if not _diff:
                     st.info("Nada mudou.")
                 else:

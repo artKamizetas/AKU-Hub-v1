@@ -148,6 +148,16 @@ class RepositorioTransferencias(GatewayApp):
         return bool(self._atualizar(TAB, {"id": transferencia_id, "status": de}, valores))
 
 
+    def voltar_rascunho(self, transferencia_id: str, usuario: str) -> bool:
+        """
+        EM_SEPARACAO → RASCUNHO, para mudar a lista. O que já foi contado é apagado
+        antes (o banco só aceita mexer nele em EM_SEPARACAO): vale a pedida de novo.
+        """
+        ids = [i["id"] for i in self.listar_itens([transferencia_id]) if i.get("quantidade_separada") is not None]
+        for i in range(0, len(ids), _LOTE_IDS):
+            self._atualizar_in(TAB_ITEM, ids[i:i + _LOTE_IDS], {"quantidade_separada": None})
+        return self.transicionar(transferencia_id, regras.EM_SEPARACAO, regras.RASCUNHO, usuario)
+
     # ---- recebimento e divergências ----
     def listar_pendencias(self) -> list:
         """Divergências esperando decisão. Sem o DDL 012: nenhuma."""

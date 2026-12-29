@@ -27,9 +27,12 @@ import math
 import pandas as pd
 
 from etl import demanda
+from etl.config_edicao import DIAS_SEMANA
 
 FASE_ALTA = "alta"
 FASE_BAIXA = "baixa"
+
+FARDAMENTO, TENIS, MIUDEZA = "Fardamento", "Tênis", "Miudeza"
 
 ORIGEM_CADASTRO = "cadastro"
 ORIGEM_VENDAS = "vendas"
@@ -95,9 +98,46 @@ def fase_atual(config: dict, data_hoje) -> str:
     return FASE_ALTA if pd.Timestamp(data_hoje).month in {int(m) for m in janela} else FASE_BAIXA
 
 
+def cobertura_da_fase(params: dict, fase: str) -> int:
+    return int(params["cobertura_dias_alta" if fase == FASE_ALTA else "cobertura_dias_baixa"])
+
+
+# =================================================================
+# CALENDÁRIO DE ENVIOS — em que dias sai carga e a partir de quantas peças
+# =================================================================
+def dias_de_envio(params: dict, fase: str, nome_loja: str) -> list:
+    """Dias da semana (0 = segunda) em que sai carga para a loja; [] = sem calendário."""
+    nomes = (params["lojas"].get(nome_loja) or {}).get(f"envio_{fase}") or []
+    return sorted(DIAS_SEMANA.index(d) for d in nomes if d in DIAS_SEMANA)
+
+
+def lote_minimo(params: dict, nome_loja: str) -> int:
+    """Peças a partir das quais vale fechar um lote; 0 = qualquer quantidade."""
+    return max(int((params["lojas"].get(nome_loja) or {}).get("lote_minimo") or 0), 0)
+
+
+def proximos_envios(dias: list, data_hoje, aberta=None, quantos: int = 2) -> list:
+    """As próximas datas de envio, contando hoje. `aberta(date)`: a loja abre? Feriado não recebe carga."""
+    hoje = pd.Timestamp(data_hoje).normalize()
+    if not dias:
+        return []
+    datas = (hoje + pd.Timedelta(days=n) for n in range(7 * (quantos + 2)))
+    return [d for d in datas if d.dayofweek in dias and (aberta is None or aberta(d.date()))][:quantos]
+
+
+def cobertura_do_lote(params: dict, fase: str, nome_loja: str, data_hoje, aberta=None) -> int:
+    """
+    Dias que o lote precisa cobrir: até o envio SEGUINTE ao próximo. A cobertura da
+    fase é o piso, para um envio que atrase não deixar a loja descoberta.
+    """
+    envios = proximos_envios(dias_de_envio(params, fase, nome_loja), data_hoje, aberta)
+    intervalo = (envios[1] - pd.Timestamp(data_hoje).normalize()).days if len(envios) > 1 else 0
+    return max(cobertura_da_fase(params, fase), intervalo)
+
+
 def janela_protecao_dias(params: dict, fase: str, nome_loja: str) -> int:
     """Cobertura da fase + prazo de entrega da loja (dias). Nunca menor que 1."""
-    cobertura = params["cobertura_dias_alta"] if fase == FASE_ALTA else params["cobertura_dias_baixa"]
+    cobertura = (params.get("cobertura_loja") or {}).get(nome_loja) or cobertura_da_fase(params, fase)
     prazo = (params["lojas"].get(nome_loja) or {}).get("prazo_entrega_dias") or 0
     return max(int(cobertura) + int(prazo), 1)
 
@@ -106,6 +146,34 @@ def gavetas_da_loja(params: dict, nome_loja: str):
     """Nº de gavetas cadastradas da loja; None = sem cadastro (sem teto de espaço)."""
     valor = (params["lojas"].get(nome_loja) or {}).get("gavetas")
     return None if valor is None else max(int(valor), 0)
+
+
+def tipo_do_produto(colegio: str, super_categoria: str, descricao: str) -> str:
+    """
+    Fardamento é o que tem colégio ou super categoria. O resto é revenda: tênis,
+    que tem espaço próprio, e miudeza (meia, cueca, papelaria), que quase não ocupa.
+    """
+    if str(colegio).strip() or str(super_categoria).strip():
+        return FARDAMENTO
+    nome = str(descricao).strip().lower().replace("ê", "e")
+    return TENIS if nome.startswith("tenis") else MIUDEZA
+
+
+def capacidade_de_tenis(params: dict, nome_loja: str):
+    """Pares de tênis que cabem na loja; None = sem teto."""
+    valor = (params["lojas"].get(nome_loja) or {}).get("capacidade_tenis")
+    return None if valor is None else max(int(valor), 0)
+
+
+def capacidade_da_loja(params: dict, nome_loja: str):
+    """
+    Peças de FARDAMENTO que cabem na loja inteira (arara, nichos e fundo), para a
+    loja sem gavetas; None = sem teto. Com gavetas cadastradas, são elas que mandam.
+    """
+    valor = (params["lojas"].get(nome_loja) or {}).get("capacidade_pecas")
+    if valor is None or gavetas_da_loja(params, nome_loja) is not None:
+        return None
+    return max(int(valor), 0)
 
 
 def capacidade_da_gaveta(params: dict, super_categoria: str) -> int:
@@ -369,6 +437,48 @@ def alvos_para_encher(skus: dict, espaco: int) -> dict:
         subiu[s] += 1
         livre -= 1
     return {s: max(nivel[s], int(d["alvo"])) if subiu[s] else int(d["alvo"]) for s, d in skus.items()}
+
+
+def encher_loja(skus: dict, livre: int, atado: int = 0) -> dict:
+    """
+    Reparte as `livre` peças que ainda cabem na loja para que todos os tamanhos
+    durem o mesmo tempo: a vez é sempre de quem tem menos estoque para o que vende.
+
+    `skus` = {sku: {"tera", "sai", "extra", "cd", "venda"}}: o que a loja terá com a
+    cobertura, quanto disso já sai do CD, peças que o CD pode mandar ALÉM da
+    necessidade das lojas, saldo do CD e o que a loja vende (teto contra encalhe).
+    A cada vez sai o bastante para fechar o atado (`separar_em_atados`); se fechar
+    não cabe, vai peça solta. Retorna {sku: peças a mais}.
+    """
+    livre, atado = max(int(livre), 0), int(atado or 0)
+    mais = dict.fromkeys(skus, 0)
+    nivel = {s: max(int(math.floor(d["tera"])), 0) for s, d in skus.items()}
+
+    def passo(s) -> int:
+        d = skus[s]
+        cabe = min(livre, int(d["extra"]) - mais[s], math.ceil(d["venda"] - 1e-9) - nivel[s])
+        if cabe <= 0:
+            return 0
+        if atado > 1:
+            menor, sai = max(int(d["cd"]), 0) % atado, int(d["sai"]) + mais[s]
+            fecha = next(n for n in range(1, atado + 1) if (sai + n) % atado in (0, menor))
+            if fecha <= cabe:
+                return fecha
+            if mais[s] or sai % atado in (0, menor):
+                return 0                      # já está em atados: não abrir outro por sobra
+        return 1 if atado <= 1 else cabe
+
+    fila = set(skus)
+    while livre > 0 and fila:
+        s = min(fila, key=lambda x: (nivel[x] / skus[x]["venda"] if skus[x]["venda"] > 0 else math.inf, str(x)))
+        n = passo(s)
+        if n <= 0:
+            fila.discard(s)
+            continue
+        nivel[s] += n
+        mais[s] += n
+        livre -= n
+    return mais
 
 
 # =====================================================================

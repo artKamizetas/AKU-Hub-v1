@@ -31,7 +31,7 @@ PAGINAS_POR_ROLE = {
     "supervisor": ("Daily", "Logística", "Transferências"),
     "vendedor": ("Página Inicial", "Daily"),
     "estoque": ("Logística", "Transferências"),
-    "loja": ("Transferências",),          # só a aba A receber
+    "loja": ("Transferências",),          # receber e recolher, na própria loja
 }
 
 TTL_ALLOWLIST = 300   # 5 min, igual ao carregar_config()
@@ -48,6 +48,7 @@ class Acesso:
     role: str
     nome: str
     email: str
+    local: str = ""      # onde trabalha: "CD" ou a loja; vazio = todos (DDL 014)
 
 
 # =====================================================================
@@ -87,7 +88,8 @@ def resolver_acesso(email, nome, linha, admins_break_glass, fonte_ok) -> Acesso:
         # não autorizado em vez de deixar passar com perfil indefinido.
         return Acesso(NAO_AUTORIZADO, "", nome, email)
 
-    return Acesso(AUTORIZADO, role, nome or linha.get("nome") or email, email)
+    return Acesso(AUTORIZADO, role, nome or linha.get("nome") or email, email,
+                  str(linha.get("local") or "").strip())
 
 
 def paginas_do_role(role):
@@ -279,6 +281,12 @@ def identidade_atual():
     exigir_login()
     a = st.session_state["_aku_acesso"]
     return a.nome, a.email, a.role
+
+
+def local_atual() -> str:
+    """"CD", o nome da loja, ou "" para quem age em todos os locais."""
+    exigir_login()
+    return getattr(st.session_state["_aku_acesso"], "local", "")
 
 
 def e_admin() -> bool:

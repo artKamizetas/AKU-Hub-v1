@@ -24,6 +24,19 @@ RASCUNHO, EM SEPARAÇÃO e SEPARADA podem ser canceladas; SEPARADA volta para EM
 - Acesso: admin, supervisor e estoque.
 - FINALIZADA significa sempre que o Hub lançou tudo no Bling (o banco impede o contrário).
 
+## Processo (29/12/2026)
+| Etapa | Status | Envio (CD → loja) | Recolhimento (loja → CD) |
+|---|---|---|---|
+| 1 | RASCUNHO | supervisor ou admin: "Aprovar e separar" | a loja: "Começar a contar" |
+| 2 | EM_SEPARACAO | CD separa e confere no papel | a loja conta |
+| 3 | SEPARADA → LANCANDO | "Carro saiu": lança no Bling | idem, pela loja |
+| 4 | FINALIZADA | a loja: "Recebi tudo" ou "Tem diferença" | o CD |
+
+- "Mudar a lista" volta de EM_SEPARACAO para RASCUNHO e apaga o que foi contado.
+- `app.usuario.local` (DDL 014) limita o que a pessoa vê e recebe (`regras.visivel`, `pode_receber`,
+  `pode_despachar`). Vazio = todos os locais, como antes do DDL.
+- Parada há mais de um dia (domingo não conta) aparece com 🟠 na lista.
+
 ## Decisões do Diogo (22/12/2026)
 1. O Bling é movimentado quando o **CD finaliza**. O ok da loja é só gestão interna.
 2. Finalizam admin, supervisor e estoque.
@@ -84,7 +97,7 @@ diferença vira uma pendência na aba **Divergências** (com aviso na Logística
   ajuste só. Ajuste não volta para a loja receber.
 - Ajuste cancelado reabre a divergência (trigger do DDL 012). Cada pendência é reclamada por
   compare-and-swap: duas pessoas não geram dois ajustes.
-- Perfil **loja**: só vê a aba A receber. Não está preso a uma loja; vê as transferências de todas.
+- Perfil **loja**: vê o que está a caminho dela e os recolhimentos dela.
 
 ## Tela
 

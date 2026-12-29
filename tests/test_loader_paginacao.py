@@ -284,3 +284,14 @@ class TestConverterSerieData:
 
     def test_serie_toda_nula(self):
         assert converter_serie_data(pd.Series([None, pd.NA])).isna().all()
+
+
+def test_venda_lida_pela_metade_nao_derruba_a_demanda(config, dados):
+    """Item cujo pedido ainda não chegou vem sem data; uma linha dessas parava a Logística e o Simulador."""
+    from etl import demanda, loader
+    itens = dados["itens"]
+    incompleta = itens.iloc[[0]].assign(Data=pd.NaT)
+    lidos = loader._sem_pedido_incompleto(pd.concat([itens, incompleta], ignore_index=True))
+    assert len(lidos) == len(itens) and lidos["Data"].notna().all()
+    assert (demanda.calcular_proporcao_baixa({**dados, "itens": lidos}, config)
+            == demanda.calcular_proporcao_baixa(dados, config))
