@@ -146,14 +146,22 @@ def test_lojas_gavetas_vazio_nao_e_zero():
     """Vazio = sem teto de espaço; zero = a loja só tem a arara."""
     novo = ce.aplicar_edicao_lojas([
         {"loja": "Natal", "prazo_entrega_dias": 1.0, "gavetas": 20.0},
-        {"loja": "Mossoró", "prazo_entrega_dias": 2, "gavetas": None},
+        {"loja": "Mossoró", "prazo_entrega_dias": 2, "gavetas": None, "capacidade_pecas": 1500, "capacidade_tenis": 100},
         {"loja": "Nova", "prazo_entrega_dias": None, "gavetas": 0},
     ])
     assert novo == {
         "Natal": {"prazo_entrega_dias": 1, "gavetas": 20},
-        "Mossoró": {"prazo_entrega_dias": 2},
+        "Mossoró": {"prazo_entrega_dias": 2, "capacidade_pecas": 1500, "capacidade_tenis": 100},
         "Nova": {"prazo_entrega_dias": 0, "gavetas": 0},
     }
+
+
+def test_lojas_calendario_na_ordem_da_semana_e_vazio_nao_grava():
+    novo = ce.aplicar_edicao_lojas([
+        {"loja": "Mossoró", "envio_alta": ["Sex", "Ter", "xx"], "envio_baixa": [], "lote_minimo": 100.0},
+        {"loja": "Natal", "envio_alta": None, "envio_baixa": float("nan"), "lote_minimo": None}])
+    assert novo == {"Mossoró": {"prazo_entrega_dias": 0, "envio_alta": ["Ter", "Sex"], "lote_minimo": 100},
+                    "Natal": {"prazo_entrega_dias": 0}}
 
 
 def test_lojas_ignora_linha_sem_nome_e_negativo_vira_zero():

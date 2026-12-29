@@ -123,3 +123,10 @@ class TestValidarEdicaoUsuarios:
         novas = [linha("chefe@x.com", "admin"), linha("ana@x.com", "vendedor", nome="A" * 121)]
         assert any("muito longo" in e
                    for e in validar_edicao_usuarios(novas, self.atuais, "chefe@x.com"))
+
+
+def test_local_vem_da_allowlist_e_vazio_sem_a_coluna():
+    from auth import resolver_acesso
+    linha = {"ativo": True, "role": "loja", "nome": "Ana"}
+    assert resolver_acesso("a@x.com", "", linha, [], True).local == ""
+    assert resolver_acesso("a@x.com", "", {**linha, "local": "Natal"}, [], True).local == "Natal"

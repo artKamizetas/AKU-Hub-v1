@@ -10,7 +10,7 @@ mais de uma pessoa e cada ação termina em st.rerun().
 """
 
 import streamlit as st
-from auth import exigir_login, identidade_atual
+from auth import exigir_login, identidade_atual, local_atual
 exigir_login()
 import pandas as pd
 
@@ -25,10 +25,11 @@ from ui_recebimento import escolher_produto, imprimir_conferencia, secao_diverge
 from ui_seletor import seletor_com_contagem
 from ui_tabelas import (
     FILA, exibir, num,
-    col_pecas, col_produto, col_sku, col_tamanho, col_texto,
+    col_colegio, col_pecas, col_produto, col_sku, col_tamanho, col_texto,
 )
 
 nome, usuario, role = identidade_atual()
+local = local_atual()
 repo = obter_repositorio_transferencias()
 
 def _msg(nivel: str, texto: str) -> None:
@@ -64,6 +65,7 @@ if "tr_msg" in st.session_state:
 
 try:
     todas = repo.listar()
+    minhas = [t for t in todas if regras.visivel(t, role, local)]
 except MigracaoPendente as e:
     st.warning(str(e), icon=":material/warning:")
     st.stop()
@@ -98,18 +100,17 @@ except Exception as e:
     pendencias = []
     st.warning(f"Não foi possível ler as divergências: {e}", icon=":material/warning:")
 
-so_recebe = role == "loja"
-andamento = [t for t in todas if regras.espera_recebimento(t)
-             or (t["status"] in regras.ABERTAS and not so_recebe)]
-historico = [t for t in todas if t["status"] not in regras.ABERTAS and not regras.espera_recebimento(t)]
+so_loja = role == "loja"
+andamento = [t for t in minhas if regras.espera_recebimento(t) or t["status"] in regras.ABERTAS]
+historico = [t for t in minhas if t["status"] not in regras.ABERTAS and not regras.espera_recebimento(t)]
 aberta_id = st.session_state.pop("tr_aberta", None)
 if aberta_id:
     st.session_state["tr_visao"] = "Em andamento"
-contagens = {"A receber": len(andamento)} if so_recebe else {
+contagens = {"Em andamento": len(andamento)} if so_loja else {
     "Em andamento": len(andamento), "Divergências": len(pendencias), "Histórico": len(historico)}
 with st.container(horizontal=True, vertical_alignment="center"):
     visao = seletor_com_contagem("Mostrar", contagens, "tr_visao", label_visibility="collapsed")
-    if not so_recebe:
+    if not so_loja:
         _nova_transferencia()
 
 if visao == "Divergências":
@@ -123,8 +124,8 @@ if visao == "Divergências":
 
 lista = historico if visao == "Histórico" else andamento
 if not lista:
-    if so_recebe:
-        st.info("Nada a receber agora. Quando o CD finalizar um envio, ele aparece aqui.",
+    if so_loja:
+        st.info("Nada a receber nem a recolher agora. Quando o carro sair do CD, o envio aparece aqui.",
                 icon=":material/check_circle:")
     elif visao == "Histórico":
         st.info("Nenhuma transferência encerrada ainda.", icon=":material/info:")
@@ -155,7 +156,8 @@ com_divergencia = {p["transferencia_id"] for p in pendencias}
 
 
 def _linha(t: dict) -> dict:
-    base = {"numero": regras.codigo(t["numero"]), "trajeto": f"{t['origem']} → {t['destino']}"}
+    base = {"numero": regras.codigo(t["numero"]), "trajeto": f"{t['origem']} → {t['destino']}",
+            "calculo": regras.calculo(t)}
     if visao == "Histórico":
         return {**base, "situacao": regras.ROTULOS[t["status"]],
                 "recebimento": "Divergência aberta" if t["id"] in com_divergencia else
@@ -164,13 +166,14 @@ def _linha(t: dict) -> dict:
                 "quem": t.get("finalizada_por") or t["atualizado_por"]}
     return {**base, "passo": regras.proximo_passo(t),
             "pecas": sum(regras.quantidade_efetiva(i) for i in itens_de.get(t["id"], [])),
-            "parada": regras.parada_ha(t, agora)}
+            "parada": ("🟠 " if regras.atrasada(t, agora) else "") + regras.parada_ha(t, agora)}
 
 
 COLUNAS_LISTA = {
     "numero": col_texto("Nº", largura="small"), "trajeto": col_texto("Trajeto"),
+    "calculo": col_texto("Como foi calculada", largura="medium"),
     "situacao": col_texto("Situação"), "recebimento": col_texto("Recebimento"),
-    "passo": col_texto("Próximo passo", largura="large"), "pecas": col_pecas("Peças"),
+    "passo": col_texto("Próximo passo", largura="medium"), "pecas": col_pecas("Peças"),
     "parada": col_texto("Parada há", largura="small"), "quando": col_texto("Quando", largura="small"),
     "quem": col_texto("Por"),
 }
@@ -188,6 +191,7 @@ status, cod = t["status"], regras.codigo(t["numero"])
 itens = regras.ordenar(itens_de.get(t["id"], []) if visao != "Histórico" else repo.listar_itens([t["id"]]))
 de_divergencia = t.get("tipo") in regras.DE_DIVERGENCIA
 perda = t.get("tipo") == regras.PERDA
+recolhe = t.get("tipo") == regras.RECOLHIMENTO
 
 
 # =================================================================
@@ -200,11 +204,11 @@ def _mudar(para: str, sucesso: str) -> None:
 def _imprimir(area, tipo: str = "secondary") -> None:
     """`area` fica fora da linha de botões: o documento, mesmo invisível, ocuparia lugar nela."""
     # A marca vem do callback: no mesmo clique o destaque passa para "Concluir separação"
-    if st.button("Imprimir lista de separação", icon=":material/print:", type=tipo, key=f"tr_print_{t['id']}",
+    if st.button("Imprimir lista de separação" if t["origem"] == "CD" else "Imprimir lista de recolhimento", icon=":material/print:", type=tipo, key=f"tr_print_{t['id']}",
                  on_click=lambda: st.session_state.update({f"tr_impressa_{t['id']}": True})):
         area.iframe(relatorio_separacao.montar_html(
             regras.para_impressao(t, itens), data=pd.Timestamp.now(), imprimir_ao_abrir=True,
-            codigo=cod), height=1)
+            codigo=cod, origem=t["origem"]), height=1)
 
 
 def _cancelar() -> None:
@@ -235,14 +239,14 @@ def _lancar(area) -> None:
     else:
         if res["finalizada"]:
             _msg("success", f"{cod} lançada no Bling." + (
-                "" if de_divergencia else f" Falta {t['destino']} confirmar o recebimento."))
+                "" if de_divergencia else f" Falta {t['destino']} confirmar que recebeu."))
         else:
             _msg("warning", f"{cod}: ainda falta lançar {num(res['faltam'])} "
                             f"SKU{'s' if res['faltam'] > 1 else ''}. Veja o motivo abaixo.")
     st.rerun()
 
 
-@st.dialog("Finalizar no Bling", width="medium", icon=":material/check_circle:")
+@st.dialog("Lançar no Bling", width="medium", icon=":material/local_shipping:")
 def _janela_finalizar(direto: bool = False) -> None:
     """
     Janela por cima da tela: a barra fica à vista de qualquer altura da página.
@@ -266,8 +270,11 @@ def _janela_finalizar(direto: bool = False) -> None:
                 f"**{t['origem']} → {t['destino']}:** {num(saem)} peça{'s' if saem != 1 else ''}, {num(n_skus)} "
                 f"SKU{'s' if n_skus != 1 else ''}. " + ("Só a saída: a perda não entra em lugar nenhum." if perda else
                                                        "O Hub lança a saída e a entrada."))
+            if not de_divergencia:
+                st.markdown("Confirme só quando o carro estiver saindo com as peças.")
             st.caption("Lançamento não se apaga. Para desfazer, só com outra transferência.")
-            confirmou = st.button(f"Lançar {cod}", type="primary", icon=":material/check_circle:")
+            confirmou = st.button("Lançar no Bling" if de_divergencia else "Carro saiu: lançar no Bling", type="primary",
+                                  icon=":material/check_circle:")
     if not confirmou:
         return
     if not faltas:
@@ -332,17 +339,25 @@ def _area_edicao() -> None:
     papel = st.empty()
     with st.container(horizontal=True, vertical_alignment="center"):
         if rascunho:
-            avancar = st.button("Iniciar separação", icon=":material/play_arrow:", type="primary")
+            aprova = regras.pode_aprovar(t, role)
+            avancar = st.button("Começar a contar" if recolhe else "Aprovar e separar", icon=":material/play_arrow:",
+                                type="primary", disabled=not aprova,
+                                help=None if aprova else "Quem aprova é o supervisor. Você já pode ajustar a lista.")
         else:
             _imprimir(papel, "secondary" if impressa else "primary")
-            avancar = st.button("Concluir separação", icon=":material/check_circle:",
+            avancar = st.button("Contagem concluída" if recolhe else "Separação concluída", icon=":material/check_circle:",
                                 type="primary" if impressa else "secondary")
-        _cancelar()
+            if st.button("Mudar a lista", icon=":material/undo:",
+                         help="Volta para o rascunho, onde dá para incluir produto. O que já foi digitado aqui é apagado."):
+                _agir(lambda: repo.voltar_rascunho(t["id"], usuario), f"{cod} voltou para o rascunho.")
+        if not so_loja:
+            _cancelar()
         total = sum(regras.quantidade_efetiva(i) for i in itens)
         n_dif = len(regras.diferencas(itens))
         st.markdown(f"**{num(total)} peças**" + (f" · :orange[{num(n_dif)} diferente{'s' if n_dif > 1 else ''} "
                                                  "da pedida]" if n_dif and not rascunho else ""))
     st.caption("Ajuste o que vai. Zero = não vai." if rascunho else
+               "Conte cada produto da lista e digite só o que for diferente. Zero = não achou." if recolhe else
                "Já vem igual à pedida: digite só o que saiu diferente. Zero = não achou.")
 
     linhas = [{**i, campo: regras.quantidade_efetiva(i)} for i in itens
@@ -362,6 +377,7 @@ def _area_edicao() -> None:
     colunas[campo] = col_pecas("Enviar" if rascunho else "Saiu", min_value=0)
     colunas["estoque_origem"] = col_pecas(f"Est. {t['origem']}", ajuda="Saldo quando a transferência foi gerada.")
     colunas["produto"] = col_produto(largura="large")
+    colunas["colegio"] = col_colegio()
     editor_autosalvo(f"tr_ed_{t['id']}_{campo}", linhas, colunas, [campo], _gravar)
 
     if avancar and tudo_salvo():
@@ -369,9 +385,9 @@ def _area_edicao() -> None:
             st.error("Todas as quantidades estão zeradas. Cancele a transferência se ela não vai sair.",
                      icon=":material/error:")
         elif rascunho:
-            _mudar(regras.EM_SEPARACAO, f"{cod} em separação. Imprima a lista.")
+            _mudar(regras.EM_SEPARACAO, f"{cod}: imprima a lista para {'contar' if recolhe else 'separar'}.")
         else:
-            _mudar(regras.SEPARADA, f"{cod}: separação concluída. Falta finalizar no Bling.")
+            _mudar(regras.SEPARADA, f"{cod} pronta. Avise aqui quando o carro sair.")
 
 
 def _tabela_itens() -> None:
@@ -386,7 +402,7 @@ def _tabela_itens() -> None:
     colunas = {"sku": col_sku(), "tamanho": col_tamanho(), "saiu": col_pecas("Saiu"),
                "quantidade_pedida": col_pecas("Pedida"),
                "estoque_origem": col_pecas(f"Est. {t['origem']}", ajuda="Saldo quando foi gerada."),
-               "produto": col_produto(largura="large")}
+               "produto": col_produto(largura="large"), "colegio": col_colegio()}
     if de_divergencia:                      # nasce conferido: o que sai é o pedido
         colunas.pop("quantidade_pedida")
         colunas.pop("estoque_origem")
@@ -403,48 +419,50 @@ n_skus = sum(regras.quantidade_efetiva(i) > 0 for i in itens)
 
 with st.container(border=True):
     historia = [f"criada por {t['criado_por']} em {_hora(t['criado_em'])}"]
-    for campo_h, texto_h in (("separada", "separada"), ("finalizada", "lançada no Bling"), ("recebida", "recebida")):
+    for campo_h, texto_h in (("separada", "separada"), ("finalizada", "carro saiu, lançada no Bling"), ("recebida", "recebida")):
         if t.get(f"{campo_h}_em"):
             historia.append(f"{texto_h} por {t[f'{campo_h}_por']} em {_hora(t[f'{campo_h}_em'])}")
     mae = next((x for x in todas if x["id"] == t.get("vinculo_id")), None)
     st.subheader(f"{cod} · {t['origem']} → {t['destino']}", help=" · ".join(historia))
     trilha = [ICONE_ETAPA[e].format(n) for n, e in regras.etapas(t)]
     st.markdown(("&nbsp; → &nbsp;".join(trilha) if trilha else ":gray[Cancelada]")
-                + (f" &nbsp;·&nbsp; :gray[{t['modo']}]" if t.get("modo") else "")
                 + (f" &nbsp;·&nbsp; ajuste da {regras.codigo(mae['numero'])}" if mae else ""))
 
+    if not so_loja:
+        st.caption(f":material/calculate: **Como foi calculada:** {regras.calculo(t)}")
+
     if regras.espera_recebimento(t):
-        if so_recebe:
+        if regras.pode_receber(t, local):
             secao_receber(repo, t, itens, usuario, _agir)
         else:
-            st.markdown(f"**{num(saem)} peças** já lançadas no Bling. Mande a folha de conferência junto com elas; "
-                        f"{t['destino']} confere no papel e dá baixa aqui.")
+            st.markdown(f"**{num(saem)} peças** já lançadas no Bling. Falta {t['destino']} confirmar que recebeu.")
             papel = st.empty()
-            with st.container(horizontal=True, vertical_alignment="center"):
-                dar_baixa = st.session_state.get(f"tr_baixa_{t['id']}", False)
-                if not dar_baixa:
-                    imprimir_conferencia(papel, t, itens, "primary")
-                st.toggle(f"Dar baixa do recebimento em {t['destino']}", key=f"tr_baixa_{t['id']}")
-            if dar_baixa:
-                secao_receber(repo, t, itens, usuario, _agir)
-            else:
-                _tabela_itens()
+            imprimir_conferencia(papel, t, itens)
+            _tabela_itens()
     elif not itens:
         st.info("Ainda sem produtos. Inclua abaixo.", icon=":material/info:")
         _cancelar()
+    elif status in regras.ABERTAS and not regras.pode_despachar(t, local):
+        st.info(f"Esta etapa é de {t['origem']}.", icon=":material/hourglass_top:")
+        _tabela_itens()
     elif status in (regras.RASCUNHO, regras.EM_SEPARACAO):
         _area_edicao()
     else:
         if status == regras.LANCANDO:
             _secao_lancamento()
         elif status == regras.SEPARADA:
+            papel_conf = st.empty()
             with st.container(horizontal=True, vertical_alignment="center"):
-                if st.button("Finalizar no Bling", icon=":material/check_circle:", type="primary"):
+                if st.button("Lançar no Bling" if de_divergencia else "Carro saiu", type="primary",
+                             icon=":material/check_circle:" if de_divergencia else ":material/local_shipping:"):
                     st.session_state.pop("tr_faltas", None)
                     _janela_finalizar()
                 if not de_divergencia and st.button("Voltar para a separação", icon=":material/undo:"):
                     _mudar(regras.EM_SEPARACAO, f"{cod} voltou para a separação.")
-                _cancelar()
+                if not so_loja:
+                    _cancelar()
+                if not de_divergencia:
+                    imprimir_conferencia(papel_conf, t, itens)
                 st.markdown(f"**{num(saem)} peça{'s' if saem != 1 else ''}** · {num(n_skus)} "
                             f"SKU{'s' if n_skus != 1 else ''}")
         elif itens:
@@ -459,7 +477,7 @@ with st.container(border=True):
 # =================================================================
 # INCLUIR PRODUTO (só no rascunho) — o catálogo só carrega se pedir
 # =================================================================
-if status == regras.RASCUNHO and st.toggle("Incluir produto que não está na lista", key="tr_incluir"):
+if status == regras.RASCUNHO and not so_loja and st.toggle("Incluir produto que não está na lista", key="tr_incluir"):
     novo = escolher_produto("tr_form_incluir", {str(i["id_produto_bling"]) for i in itens})
     if novo:
         l, qtd, dados = novo

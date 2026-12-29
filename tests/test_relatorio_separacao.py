@@ -97,3 +97,12 @@ def test_toda_caixinha_tem_espaco_para_anotar_o_separado():
     for doc in (com_saldo, rs.montar_html(_fila(), data="2026-10-09")):
         assert doc.count('<span class="est anotar"></span>') == 7      # um por tamanho a separar
         assert "Espaço em branco" in doc
+
+
+def test_recolhimento_diz_de_onde_sai():
+    fila = _fila().assign(Loja="CD", EstoqueCentral=4)
+    doc = rs.montar_html(fila, data="2026-10-09", codigo="T-0007", origem="Mossoró")
+    assert "Recolhimento T-0007 — Mossoró → CD" in doc and "tamanho em Mossoró antes" in doc
+    assert "no CD antes" not in doc and "t pouco" not in doc and "Borda grossa" not in doc
+    assert "Recebido no CD por" in doc
+    assert "Recebido na loja por" in rs.montar_html(_fila(), data="2026-10-09")

@@ -23,7 +23,7 @@ ROTULOS = {RASCUNHO: "Rascunho", EM_SEPARACAO: "Em separação", SEPARADA: "Sepa
 
 TRANSICOES = {
     RASCUNHO: {EM_SEPARACAO, CANCELADA},
-    EM_SEPARACAO: {SEPARADA, CANCELADA},
+    EM_SEPARACAO: {SEPARADA, RASCUNHO, CANCELADA},
     SEPARADA: {EM_SEPARACAO, LANCANDO, CANCELADA},
     LANCANDO: {SEPARADA, FINALIZADA},      # SEPARADA só se nada foi enviado (trigger)
     FINALIZADA: set(),          # movimentou o Bling: só com transferência de volta
@@ -59,6 +59,24 @@ def pode_transicionar(de: str, para: str) -> bool:
 def codigo(numero) -> str:
     """12 → "T-0012" (como sai no papel e na observação do Bling)."""
     return f"T-{int(numero):04d}"
+
+
+def descrever_calculo(dias: int, entrega: int = 0, encher: bool = False) -> str:
+    """O que foi pensado no envio, gravado em `modo`: "Cobertura de 15 dias + 2 de entrega"."""
+    prazo = f"{int(dias)} dia{'s' if int(dias) != 1 else ''}" + (f" + {int(entrega)} de entrega" if entrega else "")
+    return f"Encher a loja (mínimo de {prazo})" if encher else f"Cobertura de {prazo}"
+
+
+def descrever_recolhimento(horizonte: int) -> str:
+    return f"Sobra acima de {int(horizonte)} dias de venda"
+
+
+def calculo(transferencia: dict) -> str:
+    """Como as quantidades foram definidas, para a tela. Sem registro, diz que não há."""
+    if transferencia.get("modo"):
+        return str(transferencia["modo"])
+    tipo = transferencia.get("tipo") or REPOSICAO
+    return {AVULSA: "Manual", AJUSTE: "Divergência", PERDA: "Divergência"}.get(tipo, "Não registrado")
 
 
 def itens_da_fila(fila: pd.DataFrame, campo: str = "Separar", estoque: str = "EstoqueCentral") -> list:
@@ -123,20 +141,24 @@ def reserva_vale(transferencia: dict, lido_em) -> bool:
 
 def movimentos(transferencias: list, itens: list, lido_em) -> tuple:
     """
-    ({(id_produto, deposito): peças saindo}, {(id_produto, deposito): peças chegando})
-    das transferências que o estoque lido ainda não reflete.
+    ({(id_produto, deposito): peças saindo}, {idem: peças chegando}, {idem: peças a sair})
+    das transferências que o estoque lido ainda não reflete. A 3ª é a parte da 1ª que
+    ainda está NA PRATELEIRA da origem: reservada, mas ocupando espaço até o carro sair.
     """
     validas = {t["id"]: t for t in transferencias if reserva_vale(t, lido_em)}
-    saindo, chegando = {}, {}
+    saindo, chegando, a_sair = {}, {}, {}
     for i in itens:
         t = validas.get(i["transferencia_id"])
         qtd = quantidade_efetiva(i) if t else 0
         if qtd <= 0:
             continue
         idp = str(i["id_produto_bling"])
-        for alvo, dep in ((saindo, t["origem_deposito_id"]), (chegando, t["destino_deposito_id"])):
+        lados = [(saindo, t["origem_deposito_id"]), (chegando, t["destino_deposito_id"])]
+        if t["status"] in (RASCUNHO, EM_SEPARACAO, SEPARADA):
+            lados.append((a_sair, t["origem_deposito_id"]))
+        for alvo, dep in lados:
             alvo[idp, str(dep)] = alvo.get((idp, str(dep)), 0) + qtd
-    return saindo, chegando
+    return saindo, chegando, a_sair
 
 
 def para_impressao(transferencia: dict, itens: list) -> pd.DataFrame:
@@ -232,9 +254,13 @@ def de_venda(t: dict) -> bool:
 def proximo_passo(t: dict) -> str:
     """Quem precisa agir agora, em poucas palavras ("" = ninguém)."""
     if espera_recebimento(t):
-        return f"{t['destino']} confirma o recebimento"
-    return {RASCUNHO: "Ajustar e iniciar a separação", EM_SEPARACAO: f"{t['origem']} separa e confere",
-            SEPARADA: "Finalizar no Bling", LANCANDO: "Concluir o lançamento no Bling"}.get(t["status"], "")
+        return f"{t['destino']} confirma que recebeu"
+    recolhe = t.get("tipo") == RECOLHIMENTO
+    ajuste_ = t.get("tipo") in DE_DIVERGENCIA
+    return {RASCUNHO: f"{t['origem']} conta e separa" if recolhe else "Supervisor aprova",
+            EM_SEPARACAO: f"{t['origem']} conta e separa" if recolhe else f"{t['origem']} separa e confere",
+            SEPARADA: "Lançar no Bling" if ajuste_ else f"{t['origem']} avisa quando o carro sair",
+            LANCANDO: "Concluir o lançamento no Bling"}.get(t["status"], "")
 
 
 def etapas(t: dict) -> list:
@@ -242,7 +268,9 @@ def etapas(t: dict) -> list:
     if t["status"] == CANCELADA:
         return []
     nomes = (["Lançar no Bling"] if t.get("tipo") in DE_DIVERGENCIA else
-             ["Ajustar", "Separar e conferir", "Lançar no Bling", f"{t['destino']} confirma"])
+             ["Lista pronta" if t.get("tipo") == RECOLHIMENTO else "Aprovar",
+              "Contar e separar" if t.get("tipo") == RECOLHIMENTO else "Separar e conferir",
+              "Carro saiu", f"{t['destino']} recebe"])
     if t["status"] == FINALIZADA:
         atual = len(nomes) - 1 if espera_recebimento(t) else len(nomes)
     elif len(nomes) == 1:
@@ -250,6 +278,40 @@ def etapas(t: dict) -> list:
     else:
         atual = {RASCUNHO: 0, EM_SEPARACAO: 1}.get(t["status"], 2)
     return [(n, "feita" if i < atual else "atual" if i == atual else "depois") for i, n in enumerate(nomes)]
+
+
+# =================================================================
+# QUEM FAZ O QUÊ — `local` vazio = a pessoa age em todos os locais
+# =================================================================
+def visivel(t: dict, role: str, local: str = "") -> bool:
+    """O que cada um vê: o que sai do seu local ou chega nele. A loja não vê o envio antes de o carro sair."""
+    if local and local not in (t["origem"], t["destino"]):
+        return False
+    if role != "loja":
+        return True
+    return espera_recebimento(t) or (
+        t.get("tipo") == RECOLHIMENTO and t["status"] in ABERTAS and local in ("", t["origem"]))
+
+
+def pode_aprovar(t: dict, role: str) -> bool:
+    """Tirar do rascunho: o envio é do supervisor; o recolhimento é da própria loja, que conta."""
+    return t.get("tipo") == RECOLHIMENTO or role in ("admin", "supervisor")
+
+
+def pode_receber(t: dict, local: str = "") -> bool:
+    return not local or local == t["destino"]
+
+
+def pode_despachar(t: dict, local: str = "") -> bool:
+    """Separar e avisar a saída: quem está na origem. Ajuste de divergência não tem carro."""
+    return not local or local == t["origem"] or t.get("tipo") in DE_DIVERGENCIA
+
+
+def atrasada(t: dict, agora) -> bool:
+    """Parada há mais de um dia na mesma etapa (domingo não conta)."""
+    desde, agora = pd.Timestamp(t["atualizado_em"]), pd.Timestamp(agora)
+    domingos = sum(d.dayofweek == 6 for d in pd.date_range(desde.normalize(), agora.normalize(), freq="D"))
+    return agora - desde > pd.Timedelta(days=1 + domingos)
 
 
 def parada_ha(t: dict, agora) -> str:
