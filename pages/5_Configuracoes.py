@@ -33,7 +33,7 @@ if "code" in _qp and "state" in _qp and "_oauth_retorno" not in st.session_state
 # Gate de admin. `usuario` é o e-mail da conta Google: alimenta as colunas de
 # auditoria de tudo que esta página grava.
 from auth import (
-    exigir_admin, invalidar_cache_usuarios, paginas_do_role,
+    exigir_admin, invalidar_cache_usuarios, paginas_do_role, pode_premiacao,
     validar_edicao_usuarios,
 )
 _nome, usuario, role = exigir_admin()
@@ -2314,10 +2314,11 @@ def _secao_usuarios():
 
     def _paginas_legivel(role_):
         p_ = paginas_do_role(role_)
-        return "Todas as páginas" if p_ is None else (", ".join(p_) or "Nenhuma")
+        return "Todas, menos Premiação" if p_ is None else (", ".join(p_) or "Nenhuma")
 
     _locais = ["", "CD"] + [l["nome"] for l in carregar_config()["depositos"]["lojas"]]
     _tem_local = any("local" in u for u in _usuarios)          # DDL 014 aplicado
+    _tem_prem = any("premiacao" in u for u in _usuarios)       # DDL 017 aplicado
 
     # --- Adicionar (única porta de entrada) ---
     with st.form("form_novo_usuario"):
@@ -2353,6 +2354,7 @@ def _secao_usuarios():
             "role": u.get("role", ""),
             "ativo": bool(u.get("ativo")),
             **({"local": u.get("local") or "Todos"} if _tem_local else {}),
+            **({"premiacao": bool(u.get("premiacao"))} if _tem_prem else {}),
             "ve": _paginas_legivel(u.get("role")),
             "ultimo_acesso": pd.to_datetime(u.get("ultimo_acesso"), errors="coerce"),
         } for u in _usuarios])
@@ -2373,6 +2375,10 @@ def _secao_usuarios():
                     "local": st.column_config.SelectboxColumn(
                         "Local", options=["Todos"] + _locais[1:], required=True,
                         help="Em Transferências, a pessoa só vê e recebe o que é do local dela."),
+                    "premiacao": st.column_config.CheckboxColumn(
+                        "Premiação", disabled=not pode_premiacao(),
+                        help="Vê quanto cada pessoa ganha e fecha o mês. Não depende do perfil, e só quem já "
+                             "tem esse acesso pode dar a outra pessoa."),
                     "ve": st.column_config.TextColumn(
                         "Vê hoje", disabled=True,
                         help="Páginas do perfil SALVO. Atualiza ao salvar."),
@@ -2387,14 +2393,15 @@ def _secao_usuarios():
 
         if _salvar_usr:
             _novas = _df_usr_edit.to_dict("records")
-            _erros = validar_edicao_usuarios(_novas, _df_usr.to_dict("records"), usuario)
+            _erros = validar_edicao_usuarios(_novas, _df_usr.to_dict("records"), usuario,
+                                             pode_premiacao())
             if _erros:
                 for _e in _erros:
                     st.error(_e)
             else:
                 _antes = {u["email"]: u for u in _df_usr.to_dict("records")}
                 _diff = [l for l in _novas
-                         if any(l.get(c) != _antes[l["email"]].get(c) for c in ("nome", "role", "ativo", "local"))]
+                         if any(l.get(c) != _antes[l["email"]].get(c) for c in ("nome", "role", "ativo", "local", "premiacao"))]
                 _diff = [{**l, "local": "" if l["local"] == "Todos" else l["local"]} if "local" in l else l
                          for l in _diff]
                 if not _diff:

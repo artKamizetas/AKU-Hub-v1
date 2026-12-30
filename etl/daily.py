@@ -399,8 +399,10 @@ def processar_daily(dados: dict, config: dict, competencia: str = None) -> tuple
     # ---------------------------------------------------------------
     atrib = metas.atribuicao_vendedores(config, competencia)
 
-    if len(vendas_mes) > 0:
-        grp = vendas_mes.groupby("VendedorID").agg(
+    # Só loja física conta para a meta pessoal: Encomendas e outros canais têm visão à parte
+    vendas_fis = vendas_mes[vendas_mes["LojaConfig"] != ""]
+    if len(vendas_fis) > 0:
+        grp = vendas_fis.groupby("VendedorID").agg(
             Vendido=("Valor", "sum"), Pecas=("Qtd Peças", "sum"),
             Desconto=("Desconto", "sum"), Pedidos=("ID_pedido", "nunique"),
         )

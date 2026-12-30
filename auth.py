@@ -49,6 +49,7 @@ class Acesso:
     nome: str
     email: str
     local: str = ""      # onde trabalha: "CD" ou a loja; vazio = todos (DDL 014)
+    premiacao: bool = False   # vê os valores de premiação e fecha o mês (DDL 017)
 
 
 # =====================================================================
@@ -71,7 +72,7 @@ def resolver_acesso(email, nome, linha, admins_break_glass, fonte_ok) -> Acesso:
         return Acesso(NAO_AUTORIZADO, "", nome, "")
 
     if email in {normalizar_email(e) for e in (admins_break_glass or [])}:
-        return Acesso(AUTORIZADO, "admin", nome or email, email)
+        return Acesso(AUTORIZADO, "admin", nome or email, email, premiacao=True)
 
     if not fonte_ok:
         return Acesso(INDISPONIVEL, "", nome, email)
@@ -89,7 +90,16 @@ def resolver_acesso(email, nome, linha, admins_break_glass, fonte_ok) -> Acesso:
         return Acesso(NAO_AUTORIZADO, "", nome, email)
 
     return Acesso(AUTORIZADO, role, nome or linha.get("nome") or email, email,
-                  str(linha.get("local") or "").strip())
+                  str(linha.get("local") or "").strip(), linha.get("premiacao") is True)
+
+
+PAGINA_PREMIACAO = "Premiação"
+
+
+def titulos_visiveis(role, premiacao: bool, todos: list) -> list:
+    """Títulos do menu. A Premiação não segue o perfil: nem todo admin vê quanto cada um ganha."""
+    do_role = paginas_do_role(role)
+    return [t for t in todos if (premiacao if t == PAGINA_PREMIACAO else do_role is None or t in do_role)]
 
 
 def paginas_do_role(role):
@@ -105,12 +115,13 @@ def paginas_do_role(role):
     return ()
 
 
-def validar_edicao_usuarios(novas: list, atuais: list, email_logado: str) -> list:
+def validar_edicao_usuarios(novas: list, atuais: list, email_logado: str, premiacao: bool = False) -> list:
     """
     Erros que impedem gravar a edição da aba Usuários ([] = pode salvar).
 
     As duas primeiras regras existem para que ninguém se tranque para fora com
     um clique — recuperar exige mexer direto no banco ou no break-glass.
+    `premiacao`: quem edita tem a marca. Sem ela não a dá a ninguém, nem a si.
     """
     erros = []
     email_logado = normalizar_email(email_logado)
@@ -128,6 +139,11 @@ def validar_edicao_usuarios(novas: list, atuais: list, email_logado: str) -> lis
             erros.append(f"Perfil inválido para {email}: {linha.get('role')}")
         if len(str(linha.get("nome") or "")) > 120:
             erros.append(f"Nome muito longo para {email} (máx. 120 caracteres).")
+
+    if not premiacao:
+        antes = {normalizar_email(l.get("email")): bool(l.get("premiacao")) for l in atuais}
+        if any(bool(l.get("premiacao")) != antes.get(normalizar_email(l.get("email")), False) for l in novas):
+            erros.append("Só quem já tem acesso à Premiação pode dar ou tirar esse acesso.")
 
     if not [l for l in novas if l.get("role") == "admin" and l.get("ativo")]:
         erros.append("A operação deixaria o sistema sem nenhum administrador ativo.")
@@ -287,6 +303,19 @@ def local_atual() -> str:
     """"CD", o nome da loja, ou "" para quem age em todos os locais."""
     exigir_login()
     return getattr(st.session_state["_aku_acesso"], "local", "")
+
+
+def pode_premiacao() -> bool:
+    exigir_login()
+    return getattr(st.session_state["_aku_acesso"], "premiacao", False)
+
+
+def exigir_premiacao():
+    """Gate da página Premiação. Retorna (nome, email, role)."""
+    if not pode_premiacao():
+        st.error("Acesso negado. Só quem fecha a premiação pode ver esta página.", icon=":material/block:")
+        st.stop()
+    return identidade_atual()
 
 
 def e_admin() -> bool:

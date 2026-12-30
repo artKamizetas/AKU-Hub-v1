@@ -30,8 +30,8 @@ def test_nomes_de_icone_existem(arquivo):
 
 
 def test_navegacao_usa_material():
-    """As 6 páginas do menu têm ícone Material (não emoji, que varia por sistema)."""
+    """As páginas do menu têm ícone Material (não emoji, que varia por sistema)."""
     icones = re.findall(r'st\.Page\([^)]*?icon="([^"]+)"',
                         (RAIZ / "app.py").read_text(encoding="utf-8"), flags=re.S)
-    assert len(icones) == 7
+    assert len(icones) == 8
     assert all(PADRAO.fullmatch(i) for i in icones), icones

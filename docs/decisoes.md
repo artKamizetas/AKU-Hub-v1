@@ -9,6 +9,20 @@ Records). Adicione no topo as mais recentes.
 
 ---
 
+## 2026-12 · Premiação variável: plano por mês, cálculo único e folha congelada
+Página Premiação (spec `docs/requisitos/premiacao-variavel.md`, DDL 017). O plano vale por competência × loja ×
+função e só se liga à meta pelo nível atingido. **Por quê:** a política muda todo mês (sazonalidade, testes) e
+mudar o prêmio não pode mexer na meta, nem o contrário.
+- **Folha gravada inteira numa linha**, e não em cabeçalho + itens: sem transação no PostgREST, uma queda no meio
+  deixaria meia folha. O trigger impede mudar plano, equipe ou ajuste de mês fechado; pago não reabre.
+- **Tabelas próprias, não `app.parametros`:** Configurações regrava o bloco todo a partir de um cache de 5 min.
+- **Acesso por marca na pessoa, fora do perfil:** o perfil admin é amplo demais para isso.
+  Provisório até a revisão dos perfis (entrega 3).
+- **Dezembro (decisão do Diogo):** meta igual para Júnior e Pleno, cargo só muda o percentual; supervisor ganha pela
+  loja (percentual menor sem a Prata) e mantém a cota de venda; bônus proporcional aos dias de loja.
+- **Valores e nomes ficam só no banco:** o repositório é público. Testes e documentos usam números fictícios.
+- **Encomendas saiu da meta do vendedor** também no Daily: terá plano e visão próprios. Antes somava sem aviso.
+
 ## 2026-12 · Daily: corrigir no Bling o estoque da venda na loja errada
 Venda de Natal digitada em Mossoró baixa o depósito de Mossoró. Conferido no caso de 14/12:
 quase todo produto que Mossoró nunca vende ficou negativo exatamente no que foi vendido. O

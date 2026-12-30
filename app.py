@@ -27,6 +27,7 @@ nome, usuario, role = auth.verificar_acesso()
 pages_all = [
     st.Page("pages/0_Home.py", title="Página Inicial", icon=":material/home:", default=True),
     st.Page("pages/1_Daily.py", title="Daily", icon=":material/trending_up:"),
+    st.Page("pages/7_Premiacao.py", title=auth.PAGINA_PREMIACAO, icon=":material/workspace_premium:"),
     st.Page("pages/2_Logistica.py", title="Logística", icon=":material/local_shipping:"),
     st.Page("pages/6_Transferencias.py", title="Transferências", icon=":material/swap_horiz:"),
     st.Page("pages/3_Fabrica.py", title="Simulador de Produção", icon=":material/factory:"),
@@ -39,11 +40,8 @@ pages_all = [
 
 # Perfis de acesso: o mapa role → páginas vive no auth.py (junto da resolução
 # de acesso e do teste que garante que todo perfil enxerga ao menos uma página).
-paginas_permitidas = auth.paginas_do_role(role)
-if paginas_permitidas is None:
-    pages = pages_all
-else:
-    pages = [p for p in pages_all if p.title in paginas_permitidas]
+visiveis = auth.titulos_visiveis(role, auth.pode_premiacao(), [p.title for p in pages_all])
+pages = [p for p in pages_all if p.title in visiveis]
 
 if not pages:
     # st.navigation([]) levanta exceção. Um perfil sem nenhuma página só
