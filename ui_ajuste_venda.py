@@ -17,7 +17,7 @@ from pedidos.integracoes import bling_estoque, oauth
 from pedidos.integracoes.repositorio import obter_repositorio_integracoes
 from pedidos.repositorio import MigracaoPendente
 from transferencias import ajuste_venda as av
-from transferencias import lancador, regras
+from transferencias import lancador, regras, revisao
 from transferencias.repositorio import obter_repositorio_transferencias
 from ui_tabelas import EDITOR, col_pecas, col_produto, col_sku, col_texto, num, padrao_tabela
 
@@ -54,12 +54,14 @@ def janela_corrigir(certa: dict, registrada: dict, ids: list, desde, dados: dict
                 itens = av.montar_itens(ids, dados["itens"], dados["pedidos"], cat, registrada["loja_id"])
                 token = oauth.obter_access_token("bling", obter_repositorio_integracoes())
                 saldos = bling_estoque.consultar_saldos(token, [i["id_produto_bling"] for i in itens])
+                contagens = obter_repositorio_transferencias().listar_contagens()
         except Exception as e:
             area.error(f"Nada foi lançado. Não consegui ler o saldo no Bling: {e}", icon=":material/error:")
             return
-        st.session_state["av_saldos"] = (itens, saldos)
-    itens, saldos = st.session_state["av_saldos"]
-    tab = av.conferencia(itens, saldos, certa["deposito_id"], registrada["deposito_id"])
+        contados = revisao.contados_desde(contagens, desde, (certa["deposito_id"], registrada["deposito_id"]))
+        st.session_state["av_saldos"] = (itens, saldos, contados)
+    itens, saldos, contados = st.session_state["av_saldos"]
+    tab = av.conferencia(itens, saldos, certa["deposito_id"], registrada["deposito_id"], contados)
 
     with area.container():
         st.markdown(f"As peças saíram de **{nc}**, mas o Bling baixou **{nr}**. O Hub devolve a {nr} e baixa de {nc}.")
@@ -68,8 +70,8 @@ def janela_corrigir(certa: dict, registrada: dict, ids: list, desde, dados: dict
                        "a contagem já acertou o saldo: não corrija de novo.", icon=":material/warning:")
         duvidas = int((~tab["corrigir"]).sum())
         if duvidas:
-            st.info(f"**{s(duvidas, 'produto')} fora da seleção:** {nr} não costuma vender e o saldo de lá não está "
-                    "negativo. Pode já ter sido corrigido à mão. Marque se tiver certeza.", icon=":material/help:")
+            st.info(f"**{s(duvidas, 'produto')} fora da seleção:** foi contado depois da venda, ou {nr} não costuma "
+                    "vender e o saldo de lá não está negativo. O saldo pode já estar certo. Marque se tiver certeza.", icon=":material/help:")
         ed = st.data_editor(
             tab, key="av_tabela", disabled=[c for c in tab.columns if c != "corrigir"],
             column_config={

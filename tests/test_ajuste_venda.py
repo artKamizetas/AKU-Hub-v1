@@ -8,6 +8,7 @@ from tests.test_pedidos_repositorio import FakeAPIError
 from tests.test_transferencias import TransfFake, _lancar, _ok
 from transferencias import ajuste_venda as av
 from transferencias import regras as r
+from transferencias import revisao
 from transferencias.repositorio import TAB, TAB_VENDA
 
 NATAL = {"nome": "Natal", "deposito_id": "111"}
@@ -61,6 +62,19 @@ def test_conferencia_mostra_o_depois_e_desmarca_o_que_parece_corrigido():
     assert t.at["FAC1-M", "corrigir"] and t.at["ID 99", "corrigir"]
     assert (t.at["ID 99", "la_depois"], t.at["ID 99", "ca_depois"]) == (0, -1)
     assert (t.at["FAC1-M", "la_depois"], t.at["FAC1-M", "ca_depois"]) == (5, -1)
+
+
+def test_produto_contado_depois_da_venda_vem_desmarcado():
+    cont = {"id_produto_bling": "20", "deposito_id": "222", "status": revisao.FEITA, "criado_em": "2026-12-20T15:00:00+00:00"}
+    desde = lambda c, d="2026-12-14": revisao.contados_desde([c], d, ("111", "222"))
+    assert list(desde(cont)) == ["20"]
+    for fora in ({**cont, "criado_em": "2026-12-14T01:00:00+00:00"},          # ainda dia 13 na loja
+                 {**cont, "status": revisao.DESCARTADA}, {**cont, "deposito_id": "333"}):
+        assert desde(fora) == {}
+    assert revisao.contados_desde(None, "2026-12-14", ("111",)) == {}         # sem a tabela
+    t = av.conferencia(_itens(), {"20": {"222": -4, "111": 0}, "10": {"222": -1}}, "111", "222", desde(cont)).set_index("sku")
+    assert not t.at["FAC1-M", "corrigir"] and "20/12" in t.at["FAC1-M", "aviso"]
+    assert t.at["NEV1-P", "corrigir"]
 
 
 def test_lanca_saida_na_loja_certa_e_entrada_na_registrada():

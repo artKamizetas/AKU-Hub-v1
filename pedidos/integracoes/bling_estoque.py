@@ -17,8 +17,8 @@ import httpx
 from pedidos.integracoes.bling import BASE, BlingFalhou, _erro_legivel, _headers, _http_default
 
 LOTE_SALDOS = 100              # máximo por chamada com multiempresa ativo
-INTERVALO_S = 0.35             # limite da conta: 3 requisições por segundo
-_TENTATIVAS_429 = 4
+INTERVALO_S = 0.4              # limite da CONTA: 3 por segundo, dividido com a pipeline e outros apps
+_TENTATIVAS_429 = 8            # ~25 s de espera: com 4 (6 s) a T-0010 parou no meio
 _NAO_ENVIADO = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
@@ -41,7 +41,7 @@ def _com_429(chamar, dormir):
         if resp.status_code != 429:
             return resp
         if tentativa < _TENTATIVAS_429 - 1:
-            dormir(1 + tentativa)
+            dormir(min(1 + tentativa, 5))
     return resp
 
 
