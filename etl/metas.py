@@ -336,14 +336,15 @@ def classificar_nivel(realizado: float, metas: dict) -> dict:
         return {"nivel": None, "proximo_nivel": None, "proximo_valor": None,
                 "falta": None, "pct_do_proximo": None}
 
-    realizado = float(realizado or 0)
+    # Soma de vendas em float: 21.999,9999999996 é R$ 22.000 e bate a meta
+    realizado = round(float(realizado or 0), 6)
     nivel_atual = None
     proximo = None
     for n in NIVEIS:
         valor = metas.get(n)
         if valor is None:
             continue
-        if realizado >= valor:
+        if realizado >= round(float(valor), 2):     # a cota gera meta com dízima; vale o valor exibido
             nivel_atual = NOMES_NIVEL[n]
         elif proximo is None:
             proximo = (NOMES_NIVEL[n], valor)

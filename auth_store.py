@@ -159,7 +159,7 @@ class RepositorioUsuarios:
         linha: são poucas, e assim `atualizado_por` fica legível — dois admins
         editando ao mesmo tempo só colidem nas linhas que ambos tocaram.
 
-        Escreve apenas nome/role/ativo (e local, quando a linha o traz): e-mail é PK e o resto é do sistema.
+        Escreve apenas nome/role/ativo (e local e premiacao, quando a linha os traz): e-mail é PK e o resto é do sistema.
         """
         agora = _agora_iso()
         gravadas = 0
@@ -177,6 +177,7 @@ class RepositorioUsuarios:
                 "atualizado_em": agora,
                 "atualizado_por": usuario,
                 **({"local": str(linha["local"] or "")} if "local" in linha else {}),
+                **({"premiacao": bool(linha["premiacao"])} if "premiacao" in linha else {}),      # DDL 017
             })
             gravadas += 1
         return gravadas

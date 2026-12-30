@@ -28,6 +28,7 @@ Art Kamizetas (aparece nos contextos de produção/PCP).
 | [requisitos/alteracao-pos-emissao.md](requisitos/alteracao-pos-emissao.md) | **Spec (implementada e validada nos ERPs)** — alterar e cancelar pedido de compra já emitido, sobrepondo Bling e Olist enquanto está em aberto nos dois |
 | [requisitos/transferencias.md](requisitos/transferencias.md) | **Spec (implementada; lançamento testado no Bling)** — transferências entre depósitos: fluxo, reserva, fatos da API do Bling e divergências no recebimento |
 | [requisitos/metas-escalonadas.md](requisitos/metas-escalonadas.md) | **Spec (implementada)** — Metas Prata/Ouro/Diamante por loja × mês (Faturamento e PA); meta do vendedor rateada da loja |
+| [requisitos/premiacao-variavel.md](requisitos/premiacao-variavel.md) | **Spec (entrega 1 implementada)** — Premiação: planos de comissão e bônus por mês × unidade × função, simulação, fechamento e tela do vendedor |
 | [requisitos/backfill-situacao-pedidos.md](requisitos/backfill-situacao-pedidos.md) | **Achado de dados (ABERTO, para a pipeline)** — `pedidos.id_situacao_bling` tem duas codificações incompatíveis; histórico ≤ fev/2026 usa códigos órfãos. Requer backfill |
 
 ## Mapa rápido do código

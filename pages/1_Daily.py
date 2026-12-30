@@ -303,13 +303,14 @@ vendas_comp_todas = df_loja_base[
 vendas_comp = vendas_comp_todas[~vendas_comp_todas["Fora da Meta"]]
 fora_da_meta = vendas_comp_todas[vendas_comp_todas["Fora da Meta"]]
 # Vendas da competência na REDE inteira: o realizado do vendedor é o dele em
-# qualquer loja ("venda é venda"), o mesmo que o df_metas_vendedor soma.
+# qualquer loja física ("venda é venda"; Encomendas e outros canais não), o mesmo que o df_metas_vendedor soma.
 vendas_rede_todas = df_detalhado[
     (df_detalhado["Data"].dt.year == ano_c)
     & (df_detalhado["Data"].dt.month == mes_c)
     & (df_detalhado["id_situacao"].isin(situacoes_venda))
 ]
-vendas_comp_rede = vendas_rede_todas[~vendas_rede_todas["Fora da Meta"]]
+vendas_comp_rede = vendas_rede_todas[~vendas_rede_todas["Fora da Meta"]
+                                     & (vendas_rede_todas["LojaConfig"] != "")]
 status_ids = config["daily"]["status_ids"]
 _DIAS_SEM = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
 _DIAS_SEM_CURTO = ("seg", "ter", "qua", "qui", "sex", "sáb", "dom")
@@ -1101,7 +1102,10 @@ def _regua_vendedor(r, projetar=True):
         xaxis=dict(range=[0, topo], visible=False, fixedrange=True),
         yaxis=dict(visible=False, range=[0, 1], fixedrange=True),
     )
-    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False, "staticPlot": True})
+    # Sem `key`, dois vendedores com meta e venda iguais (todo começo de mês) dão gráficos
+    # idênticos e o Streamlit para a página inteira
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False, "staticPlot": True},
+                    key=f"regua_{r['VendedorID']}")
 
 
 # Fundo do card = RITMO do vendedor, nas cores dos níveis (fundo, borda). Bem

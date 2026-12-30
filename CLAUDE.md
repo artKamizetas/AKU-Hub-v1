@@ -70,6 +70,11 @@ transferencias/             # Transferências entre depósitos (schema app + lan
   lancador.py               # Caso de uso: saída + entrada por SKU no Bling, retomável
   revisao.py                # Revisão de estoque: o que contar (calculado), contagem × Bling, correção pela diferença
   repositorio.py            # Porta de app.transferencia/_item (herda GatewayApp de pedidos/repositorio)
+premiacao/                  # Premiação variável: plano do mês → folha → fechamento (schema app, DDL 017)
+  planos.py / motor.py      # Puros: regras (comissão por cargo × nível, bônus) e o cálculo com a conta de cada valor
+  contexto.py               # Puro: resultado de cada pessoa a partir do processar_daily (supervisor = a loja)
+  fechamento.py / folha.py  # Puros: pendências e foto do mês; impressão A4 e CSV
+  repositorio.py            # Porta de app.premio_*
 pages/
   0_Home.py                 # Tela inicial / status do sistema
   1_Daily.py                # Dashboard Comercial — metas, reunião do dia, vendedores, colégios, fila/falta, análise livre
@@ -77,6 +82,7 @@ pages/
   3_Fabrica.py              # "Simulador de Produção" — PCP tático (Sugestão por SKU) + planejamento anual (Visão Geral/rodadas), ambos usando etl/demanda.py como base comum; botão admin "Congelar rodada" → pedidos/
   4_Pedidos.py              # (Admin) Pedidos de Compra — rodadas congeladas, rascunhos, edição, PRONTO, emissão Bling+Olist
   6_Transferencias.py       # Transferências: ajustar, separar, conferir, finalizar
+  7_Premiacao.py            # Quanto cada um ganha, regras do mês e fechamento (só `app.usuario.premiacao`)
   5_Configuracoes.py        # (Admin) 7 seções por decisão: Comercial, Reposição, Produção, Colégios e Crescimento, Integrações, Usuários, Sistema
 scripts/                    # Utilitários de linha de comando (rodar da raiz: python scripts/<nome>.py)
   exportar_estoque_alvo.py  # Exporta data/Estoque_Alvo.xlsx (fila integral da Reposição de Loja)
@@ -194,8 +200,8 @@ Meta comercial em **três níveis** (Prata < Ouro < Diamante) por **loja × mês
   `daily.calendario`. `resumo_faturamento(vendido, metas, dias_decorridos,
   dias_totais)` recebe dias de loja — **nunca** passe dias de calendário (prometia
   R$/dia 40% menor). Hoje conta como decorrido. Média do histórico diário e retas do
-  *Ritmo do mês* usam o mesmo calendário. Vendedor que vende em outra loja: a venda
-  conta para a meta PESSOAL dele ("venda é venda").
+  *Ritmo do mês* usam o mesmo calendário. Vendedor que vende em outra loja FÍSICA: a venda
+  conta para a meta PESSOAL dele ("venda é venda"); Encomendas e outros canais, não.
 - **Tela do Daily (dez/2026):** filtros numa linha só (Competência · Lojas ·
   Colégio, sem rótulo em cima); seções em `st.container(border=True)` com o título
   dentro, na ordem Meta de hoje → Metas → Reunião do dia → Vendedores → Colégios → Para resolver
@@ -607,6 +613,23 @@ Spec: `docs/requisitos/transferencias.md`. Nasce na Logística ("Gerar transfer�
 - **Seletor cujo rótulo muda** (contagem, status) perde a escolha no Streamlit: use
   `ui_seletor.seletor_com_contagem` ou versione a `key` como na 6_Transferencias. O AppTest não pega.
 
+## Premiação (premiacao/ + pages/7_Premiacao.py)
+
+Spec e entregas: `docs/requisitos/premiacao-variavel.md`. Meta (quanto vender) e plano (quanto paga) só se ligam pelo
+**nível atingido**.
+- **Um motor** (`motor.apurar`) para tela, folha e fechamento; cada parcela arredonda em centavos (meio sobe) antes de somar.
+  A venda vem do `processar_daily`: não recalcule. Só **loja física** conta para meta e comissão; canal vai em `sobras`, à vista.
+- **Supervisor** ganha pela loja e sai da lista de vendedores, mas mantém a cota (tirá-la muda a meta dos outros).
+- **Cargo ≠ nível**: `premio_equipe.cargos` escolhe o percentual; o `nivel` das Configurações pesa na meta.
+- **Fechamento** é uma linha só, com a folha que estava na tela (nunca recalcule mês fechado). FECHADO → PAGO ou REABERTO
+  (com motivo; fecha-se outra versão). Trigger trava plano, equipe e ajustes do mês fechado.
+- **Toda escrita leva `visto`** (`fechamento.versao_do_mes` da execução ANTERIOR da página: o que a pessoa tinha na tela)
+  e o repositório recusa com `MesMudou` se alguém mexeu. Fechar ainda confere `assinatura_da_folha`.
+- Venda que não paga ninguém (loja errada, canal, sem vendedor, pedido sem peça) sempre vira aviso em `pendencias`.
+- **Acesso** por `auth.exigir_premiacao()` / `app.usuario.premiacao`, NÃO por role: admin sem a marca não vê nem se dá acesso.
+- **O repositório é PÚBLICO:** percentual, bônus, nome e venda reais não entram em código, teste nem documento.
+- Regra de dinheiro não vai em `app.parametros` (a tela de Configurações regrava o bloco a partir do cache).
+
 ## Colégio encerrando (etl/encerramento.py)
 
 `colegios[COL].encerrando = True` (coluna **Situação** em Colégios e Crescimento → Por
@@ -891,7 +914,7 @@ Depois de emitido o pedido ainda pode ser **alterado** ou **cancelado** pela
 - Alterar a estrutura de retorno de `loader.py::carregar_dados()` (quebra todas as páginas)
 - Renomear colunas dos DataFrames
 - Adicionar dependências ao `requirements.txt`
-- Escrever no Supabase fora das portas: `pedidos/repositorio.py` (pedidos), `pedidos/integracoes/repositorio.py` (integrações/tokens), `transferencias/repositorio.py` (transferências), `etl/config_store.py` (parâmetros) e `auth_store.py` (usuários/allowlist); o schema `public` é read-only SEMPRE
+- Escrever no Supabase fora das portas: `pedidos/repositorio.py` (pedidos), `pedidos/integracoes/repositorio.py` (integrações/tokens), `transferencias/repositorio.py` (transferências), `premiacao/repositorio.py` (premiação), `etl/config_store.py` (parâmetros) e `auth_store.py` (usuários/allowlist); o schema `public` é read-only SEMPRE
 - Alterar o DDL do schema `app` sem criar um novo arquivo numerado em `docs/sql/` (migrations versionadas; aplicadas por `python scripts/migrar.py aplicar`, que registra no ledger `app.schema_migrations`)
 
 ---
