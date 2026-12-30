@@ -52,6 +52,11 @@ A T-0005 e a T-0009 saíram com 41 SKUs a menos que o pedido (163 peças) e nada
 - **Lista calculada das transferências, só a contagem é gravada.** Gravar cada divergência exigiria carga
   retroativa e um segundo lugar para manter em dia.
 - **Diferença, não balanço**: o balanço apagaria as vendas entre a contagem e o lançamento.
+- **Bling mais paciente** (29/12): a T-0010 parou em 12 de 52 SKUs por 429 com 6 s de espera. O limite é da conta,
+  dividido com a pipeline; agora são 0,4 s entre envios e até ~25 s insistindo (429 garante que não lançou).
+- **Liberada em 30/12**: DDL 016 aplicado e teste real de 1 peça no CD (SES019SSIEDF-G, 16 → 17 → 16).
+- **A folha traz só o tamanho que falhou** (Diogo, 30/12). O modelo inteiro pegaria troca de tamanho no mesmo nicho,
+  mas deixaria a folha maior.
 - **Fora da aba Divergências**: lá a decisão desfaz lançamento feito no destino, e estas peças nunca foram lançadas.
 Spec: `docs/requisitos/transferencias.md`, entrega 4.
 

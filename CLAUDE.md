@@ -582,7 +582,7 @@ Spec: `docs/requisitos/transferencias.md`. Nasce na Logística ("Gerar transfer�
 - **Lançar no Bling** (`lancador.lancar`): `POST /estoques` não é idempotente e não se apaga. A perna é
   reclamada (PENDENTE → ENVIANDO) ANTES do envio; `LancamentoIncerto` (timeout/5xx) fica em ENVIANDO e só
   uma pessoa resolve na tela — **nunca reenvie sozinho**. Só 429 é repetido. Vão 3 SKUs em paralelo
-  (`SIMULTANEOS`) com freio de 3 envios/s; `progresso` só na thread principal e entre SKUs: o
+  (`SIMULTANEOS`) com freio de 0,4 s entre envios e ~25 s de insistência no 429; `progresso` só na thread principal e entre SKUs: o
   Streamlit interrompe o script em chamada de tela. Operação `B` (balanço) é proibida: sobrescreve saldo.
 - **Recebimento e divergências** (DDL 012): `recebimento` PENDENTE → RECEBIDA é gestão interna. Diferença vira
   `app.transferencia_pendencia`; `repo.resolver` aplica a decisão e cria o AJUSTE (ou PERDA, que só tem
@@ -591,7 +591,9 @@ Spec: `docs/requisitos/transferencias.md`. Nasce na Logística ("Gerar transfer�
 - **Revisão de estoque** (`revisao.py`, `ui_revisao.py`, DDL 016): `a_contar` CALCULA a lista (separou menos que o pedido,
   divergência já resolvida; negativos por interruptor) — não grave divergência de separação em `transferencia_pendencia`: as
   decisões de lá desfazem lançamento que nunca existiu. Só a contagem é gravada, com o saldo do Bling lido na hora, e vai ao Bling
-  a DIFERENÇA (+ já separadas), só por supervisor/admin. `em_movimento` recusa produto cuja peça não se sabe de que lado está.
+  a DIFERENÇA (+ já separadas), só por supervisor/admin. `em_movimento` recusa produto cuja peça não se sabe de que lado está
+  (fica fora da folha, com aviso). A folha traz só o tamanho que falhou, não o modelo (decisão do Diogo). `contados_desde`
+  desmarca na correção de venda do Daily o que já foi contado depois dela.
 - **Tela:** lista → trilha → botões → tabela. `ui_editor.editor_autosalvo` grava por célula: o DataFrame-base fica
   congelado (mudá-lo apaga a edição) e `tudo_salvo()` trava o avanço se a gravação falhou. O lançamento roda em
   `st.dialog`. `st.iframe` de impressão vai FORA da linha de botões. A loja confere pela folha

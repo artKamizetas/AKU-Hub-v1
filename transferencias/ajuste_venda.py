@@ -45,20 +45,24 @@ def montar_itens(ids, itens: pd.DataFrame, pedidos: pd.DataFrame, catalogo: pd.D
     return regras.ordenar(saida)
 
 
-def conferencia(itens: list, saldos: dict, dep_certa: str, dep_registrada: str) -> pd.DataFrame:
+def conferencia(itens: list, saldos: dict, dep_certa: str, dep_registrada: str, contados: dict = None) -> pd.DataFrame:
     """
     A tabela da janela: saldo ao vivo das duas lojas, como fica, e se vem marcado.
     Vem DESMARCADO o produto que a loja registrada nunca vende e não está negativo
     lá: sem a correção ele deveria estar, então alguém pode já ter corrigido à mão.
+    Idem o que foi contado depois da venda (`contados` = {produto: data}): o saldo já está certo.
     """
     linhas = []
     for i in itens:
         s, q = saldos.get(i["id_produto_bling"], {}), i["quantidade_pedida"]
         la, ca = int(s.get(str(dep_registrada), 0)), int(s.get(str(dep_certa), 0))
-        duvida = not i["vende_la"] and la >= 0
+        contado = (contados or {}).get(str(i["id_produto_bling"]))
+        duvida = contado is not None or (not i["vende_la"] and la >= 0)
+        aviso = f"Contado em {contado:%d/%m}, depois da venda" if contado is not None else (
+            "Pode já ter sido corrigido" if duvida else "")
         linhas.append({"id": i["id_produto_bling"], "corrigir": not duvida, "sku": i["sku"], "pecas": q, "la": la, "la_depois": la + q,
                        "ca": ca, "ca_depois": ca - q,
-                       "aviso": "Pode já ter sido corrigido" if duvida else "", "produto": i["produto"]})
+                       "aviso": aviso, "produto": i["produto"]})
     # Duvidosos no topo: são os que pedem decisão
     return pd.DataFrame(linhas).sort_values("corrigir", kind="stable").reset_index(drop=True)
 

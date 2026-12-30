@@ -11,6 +11,7 @@ import time
 
 import pandas as pd
 
+from etl.metas import FUSO_LOJA
 from pedidos import grade
 from pedidos.integracoes import bling_estoque as be
 from pedidos.integracoes import oauth
@@ -136,6 +137,28 @@ def em_movimento(deposito_id: str, abertas: list, itens: list, pendencias: list)
     return bloqueio, separadas
 
 
+def movimento_agora(repo, deposito_id: str) -> tuple:
+    """`em_movimento` com o que está aberto no banco neste instante."""
+    abertas = [t for t in repo.listar() if t["status"] in regras.ABERTAS or regras.espera_recebimento(t)]
+    return em_movimento(deposito_id, abertas, repo.listar_itens([t["id"] for t in abertas]), repo.listar_pendencias())
+
+
+def contados_desde(contagens: list, desde, depositos) -> dict:
+    """
+    {produto: data da última contagem} nos `depositos` a partir de `desde`. Quem corrige
+    venda antiga pergunta aqui: a contagem já acertou o saldo, corrigir de novo erraria.
+    """
+    depositos, saida = {str(d) for d in depositos}, {}
+    corte = pd.Timestamp(desde)
+    corte = corte.tz_localize(FUSO_LOJA) if corte.tzinfo is None else corte
+    for c in contagens or []:
+        quando = pd.Timestamp(c["criado_em"]).tz_convert(FUSO_LOJA)
+        if c["status"] != DESCARTADA and str(c["deposito_id"]) in depositos and quando >= corte:
+            idp = str(c["id_produto_bling"])
+            saida[idp] = max(quando, saida.get(idp, quando))
+    return saida
+
+
 def registrar(repo, repo_int, linhas: list, contados: dict, usuario: str, http=None, dormir=time.sleep) -> dict:
     """
     Grava as contagens com o saldo do Bling DESTE momento. `contados` = {id da linha: peças}.
@@ -147,9 +170,7 @@ def registrar(repo, repo_int, linhas: list, contados: dict, usuario: str, http=N
     if not linhas:
         return {"gravadas": 0, "bateram": 0, "recusadas": []}
     dep = linhas[0]["deposito_id"]
-    abertas = [t for t in repo.listar() if t["status"] in regras.ABERTAS or regras.espera_recebimento(t)]
-    bloqueio, separadas = em_movimento(dep, abertas, repo.listar_itens([t["id"] for t in abertas]),
-                                       repo.listar_pendencias())
+    bloqueio, separadas = movimento_agora(repo, dep)
     token = oauth.obter_access_token("bling", repo_int, http)
     saldos = be.consultar_saldos(token, [l["id_produto_bling"] for l in linhas], http, dormir)
     novas, recusadas, bateram = [], [], 0

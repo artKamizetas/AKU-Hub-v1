@@ -57,12 +57,26 @@ def secao_revisao(repo, dados_rev: dict, usuario: str, nome: str, role: str, loc
         linhas = revisao.ordenar(linhas + [
             n for n in revisao.negativos(dados["estoque"], cat, locais[onde], onde, dados_rev["todas"],
                                          lido_em_utc(dados.get("carregado_em"))) if n["id"] not in ja])
+    try:
+        presos, _ = revisao.movimento_agora(repo, locais[onde])
+    except Exception:
+        presos = {}                                       # só filtra a tela; registrar confere de novo
+    esperando = [{**l, "espera": presos[l["id_produto_bling"]]} for l in linhas if l["id_produto_bling"] in presos]
+    linhas = [l for l in linhas if l["id_produto_bling"] not in presos]
     lugar = "no CD" if onde == "CD" else f"em {onde}"
     with st.container(border=True):
         st.subheader(f"A contar {lugar}")
+        if esperando:
+            st.info(f"**{_plural(len(esperando), 'produto espera', 'produtos esperam')} outra transferência andar** e "
+                    f"{'entra' if len(esperando) == 1 else 'entram'} na lista depois: contar agora daria diferença falsa.",
+                    icon=":material/schedule:")
+            if st.toggle("Ver quais", key=f"rv_esp_{onde}"):
+                exibir(pd.DataFrame(esperando)[["sku", "tamanho", "espera", "motivo", "produto"]], FILA, {
+                    "sku": col_sku(), "tamanho": col_tamanho(), "espera": col_texto("Esperando", largura="medium"),
+                    "motivo": col_texto("Por que contar", largura="medium"), "produto": col_produto(largura="large")})
         if linhas:
             _a_contar(repo, linhas, onde, dados_rev["pronta"], usuario, avisar)
-        else:
+        elif not esperando:
             st.info(f"Nada a contar {lugar}. Quando a separação achar menos que o pedido, o produto aparece aqui.",
                     icon=":material/check_circle:")
     feitas = sorted((c for c in dados_rev["feitas"] if c["local"] == onde), key=lambda c: c["criado_em"], reverse=True)

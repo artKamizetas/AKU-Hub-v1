@@ -118,6 +118,10 @@ O produto sai da lista com uma contagem feita **depois** do fato. Só a contagem
   lançar ou com divergência sem decisão: não dá para saber de que lado a peça está.
 - **Uma diferença, uma correção**: índice único garante uma contagem viva por local × produto.
 - Quem conta: qualquer perfil do local. Quem corrige: supervisor ou admin, inclusive a contagem da loja.
+- O que não dá para contar agora fica **fora da folha**, num aviso com o motivo; entra sozinho depois.
+- **Venda na loja errada** (Daily): produto contado depois da venda vem desmarcado na correção
+  (`revisao.contados_desde`), senão o mesmo erro seria acertado duas vezes.
+- A folha traz **só o tamanho que falhou**, não o modelo inteiro (decisão do Diogo, 30/12/2026).
 - Folha **cega**: não mostra o saldo do Bling, para ninguém "achar" o número esperado.
 - **Por que não a aba Divergências:** as decisões dela desfazem lançamento que já foi para o destino. A peça não
   achada na separação nunca foi lançada; "devolver" criaria estoque que não existe.

@@ -414,7 +414,7 @@ def test_freio_respeita_o_limite_da_conta():
     freio = lancador._Freio(esperas.append, lambda: 100.0)
     for _ in range(4):
         freio.esperar()
-    assert esperas == pytest.approx([0.35, 0.70, 1.05])
+    assert esperas == pytest.approx([n * bling_estoque.INTERVALO_S for n in (1, 2, 3)])
 
 
 # =================================================================
